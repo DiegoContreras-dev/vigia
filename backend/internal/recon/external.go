@@ -3,19 +3,69 @@ package recon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/net/publicsuffix"
 
 	"vigia/internal/model"
 )
+
+// ---- Conexiones a servicios de terceros ----
+
+var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+
+// publicOnly rechaza, en el momento de conectar, cualquier dirección que no
+// sea pública. Los servidores WHOIS y crt.sh son terceros: lo que nos
+// respondan (un "refer:", una redirección) no puede llevarnos a la red
+// interna. Al validar en Control se comprueba la IP real ya resuelta, así que
+// tampoco sirve el DNS rebinding.
+func publicOnly(_, address string, _ syscall.RawConn) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return err
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return err
+	}
+	ip = ip.Unmap()
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || cgnat.Contains(ip) {
+		return fmt.Errorf("dirección no pública bloqueada: %s", ip)
+	}
+	return nil
+}
+
+func publicDialer(timeout time.Duration) *net.Dialer {
+	return &net.Dialer{Timeout: timeout, Control: publicOnly}
+}
+
+// newPublicHTTPClient es el cliente para crt.sh: solo IPs públicas, solo
+// HTTPS y sin redirecciones a otros esquemas.
+func newPublicHTTPClient() *http.Client {
+	return &http.Client{
+		Timeout: 20 * time.Second,
+		Transport: &http.Transport{
+			Proxy:       nil,
+			DialContext: publicDialer(8 * time.Second).DialContext,
+		},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 3 || req.URL.Scheme != "https" {
+				return errors.New("redirección no permitida")
+			}
+			return nil
+		},
+	}
+}
 
 // ---- Certificate Transparency (crt.sh) ----
 
@@ -86,9 +136,8 @@ var (
 	expiryRe   = regexp.MustCompile(`(?im)^\s*(?:registry expiry date|registrar registration expiration date|expiry date|expires|paid-till):\s*(\S+)`)
 )
 
-func whoisQuery(ctx context.Context, server, query string) (string, error) {
-	d := net.Dialer{Timeout: 8 * time.Second}
-	c, err := d.DialContext(ctx, "tcp", net.JoinHostPort(server, "43"))
+func whoisQuery(ctx context.Context, server, port, query string) (string, error) {
+	c, err := publicDialer(8*time.Second).DialContext(ctx, "tcp", net.JoinHostPort(server, port))
 	if err != nil {
 		return "", err
 	}
@@ -120,7 +169,7 @@ func defaultWhois(ctx context.Context, domain string) (string, time.Time, error)
 	server := "whois.iana.org"
 	var last string
 	for hop := 0; hop < 3; hop++ {
-		text, err := whoisQuery(ctx, server, domain)
+		text, err := whoisQuery(ctx, server, "43", domain)
 		if err != nil {
 			if last != "" {
 				break

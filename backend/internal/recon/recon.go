@@ -40,7 +40,7 @@ type Module struct {
 func New() *Module {
 	return &Module{
 		R:    net.DefaultResolver,
-		HTTP: &http.Client{Timeout: 20 * time.Second},
+		HTTP: newPublicHTTPClient(),
 	}
 }
 

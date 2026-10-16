@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -255,5 +256,53 @@ func TestScanNonDomainTarget(t *testing.T) {
 		if err != nil || !has(fs, model.SevInfo, "Recon de dominio no aplica a este objetivo") {
 			t.Errorf("%s: %v %+v", raw, err, fs)
 		}
+	}
+}
+
+func TestPublicOnlyBlocksInternalAddresses(t *testing.T) {
+	blocked := []string{"127.0.0.1:43", "10.0.0.5:43", "172.16.3.1:43", "192.168.1.1:43", "169.254.169.254:43",
+		"100.64.0.1:43", "[::1]:43", "[fd00::1]:43", "[fe80::1]:43", "0.0.0.0:43", "[::ffff:127.0.0.1]:43", "224.0.0.1:43"}
+	for _, a := range blocked {
+		if err := publicOnly("tcp", a, nil); err == nil {
+			t.Errorf("%s debía bloquearse", a)
+		}
+	}
+	for _, a := range []string{"8.8.8.8:43", "[2606:4700:4700::1111]:43", "193.0.6.139:43"} {
+		if err := publicOnly("tcp", a, nil); err != nil {
+			t.Errorf("%s debía permitirse: %v", a, err)
+		}
+	}
+}
+
+func TestWhoisReferToInternalHostFails(t *testing.T) {
+	// Un servidor interno que respondería si alguien lograra conectarse.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.Write([]byte("Registrar: Interno\n"))
+			c.Close()
+		}
+	}()
+	port := strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
+	if out, err := whoisQuery(context.Background(), "127.0.0.1", port, "ejemplo.com"); err == nil {
+		t.Errorf("whoisQuery no debe conectar a loopback, pero devolvió %q", out)
+	}
+}
+
+func TestPublicHTTPClientBlocksLoopbackAndRedirects(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("interno")) }))
+	defer srv.Close()
+	c := newPublicHTTPClient()
+	if resp, err := c.Get(srv.URL); err == nil {
+		resp.Body.Close()
+		t.Error("el cliente público no debe llegar a loopback")
 	}
 }
