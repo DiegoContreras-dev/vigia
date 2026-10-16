@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -64,9 +65,13 @@ func (s *Server) Handler() http.Handler {
 	return s.guard(mux)
 }
 
-// guard aplica cabeceras seguras y una defensa CSRF: toda petición que cambia
-// estado debe ser JSON (fuerza preflight CORS) y, si trae Origin, este debe
-// estar en ALLOWED_ORIGINS.
+// guard aplica cabeceras seguras y tres defensas para una API sin login que
+// vive en localhost:
+//   - Host: solo nombres de ALLOWED_HOSTS. Frena el DNS rebinding, con el que
+//     una web ajena re-apunta su dominio a 127.0.0.1 y pasa a ser same-origin
+//     (podría leer el historial de escaneos aunque no pase el chequeo CSRF).
+//   - Origin: toda petición que cambia estado debe venir de ALLOWED_ORIGINS.
+//   - Content-Type JSON en POST, lo que obliga a un preflight CORS.
 func (s *Server) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
@@ -74,6 +79,10 @@ func (s *Server) guard(next http.Handler) http.Handler {
 		h.Set("Cache-Control", "no-store")
 		h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 
+		if !s.hostAllowed(r.Host) {
+			writeErr(w, http.StatusForbidden, "host no permitido")
+			return
+		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			if o := r.Header.Get("Origin"); o != "" && !s.originAllowed(o) {
 				writeErr(w, http.StatusForbidden, "origen no permitido")
@@ -86,6 +95,21 @@ func (s *Server) guard(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// hostAllowed compara solo el nombre (sin puerto) contra ALLOWED_HOSTS.
+func (s *Server) hostAllowed(hostport string) bool {
+	h := strings.ToLower(hostport)
+	if hh, _, err := net.SplitHostPort(h); err == nil {
+		h = hh
+	}
+	h = strings.TrimSuffix(strings.TrimPrefix(h, "["), "]")
+	for _, a := range s.cfg.AllowedHosts {
+		if a == h {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) originAllowed(o string) bool {

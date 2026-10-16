@@ -54,13 +54,14 @@ func newServer(t *testing.T) (http.Handler, *fakeStore, *fakeQueue) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := &config.Config{Allow: l, AllowedOrigins: []string{"http://127.0.0.1:3000"}}
+	cfg := &config.Config{Allow: l, AllowedOrigins: []string{"http://127.0.0.1:3000"}, AllowedHosts: []string{"api", "localhost", "127.0.0.1"}}
 	st, q := &fakeStore{}, &fakeQueue{}
 	return New(cfg, st, q, slog.New(slog.NewTextHandler(io.Discard, nil))).Handler(), st, q
 }
 
 func do(h http.Handler, method, path, body string, hdr map[string]string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r.Host = "api:8080"
 	if method == http.MethodPost {
 		r.Header.Set("Content-Type", "application/json")
 	}
@@ -163,5 +164,28 @@ func TestReportFilenameSanitized(t *testing.T) {
 	name := reportName(model.Scan{ID: "abcdefgh1234", Target: `../../etc/pa"sswd`})
 	if strings.ContainsAny(name, `/"\`) || strings.Contains(name, "..") && strings.Contains(name, "/") {
 		t.Errorf("nombre inseguro: %q", name)
+	}
+}
+
+func TestHostHeaderBlocksDNSRebinding(t *testing.T) {
+	h, _, _ := newServer(t)
+	for host, want := range map[string]int{
+		"api:8080":                   200,
+		"localhost:3000":             200,
+		"127.0.0.1:3000":             200,
+		"127.0.0.1":                  200,
+		"[::1]:3000":                 403, // no está en la lista
+		"atacante.example":           403, // dominio re-apuntado a 127.0.0.1
+		"atacante.example:3000":      403,
+		"localhost.atacante.example": 403,
+		"":                           403,
+	} {
+		r := httptest.NewRequest("GET", "/api/scans", nil)
+		r.Host = host
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Errorf("Host %q: código %d, quería %d", host, w.Code, want)
+		}
 	}
 }

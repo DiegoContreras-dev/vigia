@@ -18,6 +18,7 @@ type Config struct {
 	ListenAddr     string
 	Allow          *allowlist.List
 	AllowedOrigins []string
+	AllowedHosts   []string
 
 	ScanTimeout     time.Duration
 	PortConcurrency int
@@ -65,6 +66,12 @@ func Load() (*Config, error) {
 	for _, o := range strings.Split(env("ALLOWED_ORIGINS", "http://127.0.0.1:3000,http://localhost:3000"), ",") {
 		if o = strings.TrimSpace(o); o != "" {
 			c.AllowedOrigins = append(c.AllowedOrigins, o)
+		}
+	}
+
+	for _, h := range strings.Split(env("ALLOWED_HOSTS", "api,localhost,127.0.0.1"), ",") {
+		if h = strings.ToLower(strings.TrimSpace(h)); h != "" {
+			c.AllowedHosts = append(c.AllowedHosts, h)
 		}
 	}
 
