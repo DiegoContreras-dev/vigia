@@ -64,6 +64,18 @@ func TestMetadataBlockedUnlessExplicit(t *testing.T) {
 	}
 }
 
+func TestOtherMetadataEndpointsBlocked(t *testing.T) {
+	l := mustParse(t, "fd00::/8, 100.64.0.0/10")
+	for _, ip := range []string{"fd00:ec2::254", "100.100.100.200"} {
+		if l.AllowsHost(ip) {
+			t.Errorf("%s no debe entrar por un CIDR", ip)
+		}
+	}
+	if !l.AllowsHost("100.64.0.1") {
+		t.Error("el resto del CIDR sí debe permitirse")
+	}
+}
+
 func TestParseRejectsGarbage(t *testing.T) {
 	for _, bad := range []string{"exa mple.com", "http://x.com", "1.2.3.4/99", "-bad.com", "*.", "a..b"} {
 		if _, err := Parse(bad); err == nil {

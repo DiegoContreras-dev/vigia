@@ -16,9 +16,15 @@ import (
 
 var ErrNotAllowed = errors.New("el objetivo no está en la allowlist")
 
-// metadata es el endpoint de metadatos de nubes (AWS/GCP/Azure). Se bloquea
-// salvo que esté listado explícitamente como IP.
-var metadata = netip.MustParseAddr("169.254.169.254")
+// metadata son los endpoints de metadatos de nubes (AWS/GCP/Azure, AWS IPv6 y
+// Alibaba). Se bloquean salvo que estén listados explícitamente como IP.
+var metadata = map[netip.Addr]struct{}{
+	netip.MustParseAddr("169.254.169.254"): {},
+	netip.MustParseAddr("fd00:ec2::254"):   {},
+	netip.MustParseAddr("100.100.100.200"): {},
+}
+
+func isMetadata(a netip.Addr) bool { _, ok := metadata[a]; return ok }
 
 var hostRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9_-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9_-]{0,61}[a-z0-9])?)*$`)
 
@@ -88,7 +94,7 @@ func (l *List) allowsAddr(a netip.Addr) bool {
 	if _, ok := l.ips[a]; ok {
 		return true
 	}
-	if a == metadata {
+	if isMetadata(a) {
 		return false
 	}
 	for _, p := range l.prefixes {
@@ -137,7 +143,7 @@ func (l *List) Resolve(ctx context.Context, host string) ([]netip.Addr, error) {
 	var out []netip.Addr
 	for _, a := range addrs {
 		a = a.Unmap()
-		if a == metadata {
+		if isMetadata(a) {
 			if _, ok := l.ips[a]; !ok {
 				continue
 			}

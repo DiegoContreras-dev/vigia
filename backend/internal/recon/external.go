@@ -1,0 +1,173 @@
+package recon
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+
+	"golang.org/x/net/publicsuffix"
+
+	"vigia/internal/model"
+)
+
+// ---- Certificate Transparency (crt.sh) ----
+
+type crtEntry struct {
+	NameValue string `json:"name_value"`
+}
+
+// parseCRT extrae los nombres que cuelgan de host (excluye el propio host).
+func parseCRT(body []byte, host string) ([]string, error) {
+	var entries []crtEntry
+	if err := json.Unmarshal(body, &entries); err != nil {
+		return nil, err
+	}
+	seen := map[string]struct{}{}
+	var out []string
+	for _, e := range entries {
+		for _, n := range strings.Split(e.NameValue, "\n") {
+			n = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(n, "*.")))
+			if n == "" || n == host || !strings.HasSuffix(n, "."+host) {
+				continue
+			}
+			if _, ok := seen[n]; ok {
+				continue
+			}
+			seen[n] = struct{}{}
+			out = append(out, n)
+		}
+	}
+	return out, nil
+}
+
+func (m *Module) certTransparency(ctx context.Context, host string, findings *[]model.Finding) []string {
+	base := m.CRTURL
+	if base == "" {
+		base = "https://crt.sh/"
+	}
+	u := base + "?q=" + url.QueryEscape("%."+host) + "&output=json"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil
+	}
+	req.Header.Set("User-Agent", "Vigia/1.0 (recon pasivo)")
+	resp, err := m.HTTP.Do(req)
+	if err != nil {
+		*findings = append(*findings, find("Certificate Transparency no disponible", model.SevInfo, err.Error(),
+			"crt.sh no respondió; los subdominios por certificados no se pudieron listar.", "Reintenta más tarde."))
+		return nil
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if resp.StatusCode != http.StatusOK {
+		*findings = append(*findings, find("Certificate Transparency no disponible", model.SevInfo, "crt.sh respondió "+resp.Status,
+			"crt.sh suele saturarse; los subdominios por certificados no se pudieron listar.", "Reintenta más tarde."))
+		return nil
+	}
+	names, err := parseCRT(body, host)
+	if err != nil {
+		return nil
+	}
+	return names
+}
+
+// ---- WHOIS ----
+
+var (
+	referRe    = regexp.MustCompile(`(?im)^\s*(?:refer|whois|registrar whois server):\s*(\S+)`)
+	registrarR = regexp.MustCompile(`(?im)^\s*registrar:\s*(.+)$`)
+	expiryRe   = regexp.MustCompile(`(?im)^\s*(?:registry expiry date|registrar registration expiration date|expiry date|expires|paid-till):\s*(\S+)`)
+)
+
+func whoisQuery(ctx context.Context, server, query string) (string, error) {
+	d := net.Dialer{Timeout: 8 * time.Second}
+	c, err := d.DialContext(ctx, "tcp", net.JoinHostPort(server, "43"))
+	if err != nil {
+		return "", err
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+	if _, err := fmt.Fprintf(c, "%s\r\n", query); err != nil {
+		return "", err
+	}
+	b, _ := io.ReadAll(io.LimitReader(c, 64<<10))
+	return string(b), nil
+}
+
+func parseWhois(text string) (registrar string, expires time.Time) {
+	if m := registrarR.FindStringSubmatch(text); m != nil {
+		registrar = strings.TrimSpace(m[1])
+	}
+	if m := expiryRe.FindStringSubmatch(text); m != nil {
+		for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05Z", "2006-01-02", "02-Jan-2006"} {
+			if t, err := time.Parse(layout, m[1]); err == nil {
+				expires = t
+				break
+			}
+		}
+	}
+	return
+}
+
+func defaultWhois(ctx context.Context, domain string) (string, time.Time, error) {
+	server := "whois.iana.org"
+	var last string
+	for hop := 0; hop < 3; hop++ {
+		text, err := whoisQuery(ctx, server, domain)
+		if err != nil {
+			if last != "" {
+				break
+			}
+			return "", time.Time{}, err
+		}
+		last = text
+		next := referRe.FindStringSubmatch(text)
+		if next == nil || strings.EqualFold(next[1], server) {
+			break
+		}
+		server = next[1]
+	}
+	reg, exp := parseWhois(last)
+	return reg, exp, nil
+}
+
+func (m *Module) whois(ctx context.Context, host string) []model.Finding {
+	domain, err := publicsuffix.EffectiveTLDPlusOne(host)
+	if err != nil {
+		return nil
+	}
+	fn := m.WhoisFn
+	if fn == nil {
+		fn = defaultWhois
+	}
+	registrar, expires, err := fn(ctx, domain)
+	if err != nil {
+		return []model.Finding{find("WHOIS no disponible", model.SevInfo, err.Error(),
+			"No se pudo consultar el servidor WHOIS.", "Reintenta más tarde o revisa que el puerto 43 de salida esté permitido.")}
+	}
+	ev := "Dominio: " + domain
+	if registrar != "" {
+		ev += "\nRegistrador: " + registrar
+	}
+	if !expires.IsZero() {
+		ev += "\nExpira: " + expires.Format("2006-01-02")
+	}
+	out := []model.Finding{find("WHOIS", model.SevInfo, ev, "Datos públicos de registro del dominio.", "Sin acción necesaria.")}
+	if !expires.IsZero() {
+		left := time.Until(expires)
+		switch {
+		case left < 0:
+			out = append(out, find("Dominio expirado", model.SevHigh, ev, "Un dominio expirado puede ser registrado por un tercero.", "Renueva el dominio de inmediato."))
+		case left < 30*24*time.Hour:
+			out = append(out, find("El dominio expira pronto", model.SevMedium, ev, "Si expira, el sitio y el correo dejan de funcionar y el dominio puede ser tomado.", "Renueva el dominio y activa la renovación automática."))
+		}
+	}
+	return out
+}
