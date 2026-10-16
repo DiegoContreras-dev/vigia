@@ -35,7 +35,7 @@ Registros DNS, WHOIS, Certificate Transparency (crt.sh), diccionario corto de su
 
 ## Módulo de puertos
 
-TCP connect scan propio en Go (no necesita root; funciona rootless en Podman). Lista curada de ~100 puertos comunes por defecto (los servicios que más se exponen por error), rango completo 1-65535 opcional. Banner grabbing, concurrencia y retardo acotados. Marca como alto los puertos que no deberían exponerse (Redis, Postgres, MongoDB, Telnet...). Sin rangos `/24` en la v1.
+TCP connect scan propio en Go (no necesita root; funciona rootless en Podman). Lista curada de 89 puertos comunes por defecto (los servicios que más se exponen por error), rango completo 1-65535 opcional. Banner grabbing, concurrencia y retardo acotados. Marca como alto los puertos que no deberían exponerse (Redis, Postgres, MongoDB, Telnet...). Sin rangos `/24` en la v1.
 
 ## Severidad
 
