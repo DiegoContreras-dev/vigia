@@ -1,0 +1,24 @@
+FROM docker.io/library/node:24-alpine AS deps
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
+
+FROM docker.io/library/node:24-alpine AS build
+WORKDIR /app
+COPY --from=deps /app/node_modules ./node_modules
+COPY . .
+# Next resuelve los rewrites al compilar: aquí se fija a dónde reenvía /api.
+ARG API_URL=http://api:8080
+ENV API_URL=$API_URL NEXT_TELEMETRY_DISABLED=1
+RUN npm run build
+
+FROM docker.io/library/node:24-alpine
+WORKDIR /app
+ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 HOSTNAME=0.0.0.0 PORT=3000
+RUN adduser -D -u 10001 vigia
+COPY --from=build --chown=vigia /app/.next/standalone ./
+COPY --from=build --chown=vigia /app/.next/static ./.next/static
+COPY --from=build --chown=vigia /app/public ./public
+USER vigia
+EXPOSE 3000
+CMD ["node", "server.js"]

@@ -1,0 +1,113 @@
+name: vigia
+
+x-hardened: &hardened
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  postgres:
+    image: docker.io/library/postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-vigia}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?define POSTGRES_PASSWORD en .env (usa make up)}
+      POSTGRES_DB: ${POSTGRES_DB:-vigia}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks: [internal]
+
+  redis:
+    image: docker.io/library/redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    # Como usuario redis desde el inicio: la imagen solo baja privilegios si
+    # arranca como root, y eso exige capacidades que aquí se eliminan.
+    user: "999:999"
+    <<: *hardened
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks: [internal]
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Containerfile
+    image: localhost/vigia-backend:latest
+    pull_policy: build
+    command: ["api"]
+    <<: *hardened
+    environment: &backend-env
+      DATABASE_URL: postgres://${POSTGRES_USER:-vigia}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-vigia}?sslmode=disable
+      REDIS_URL: redis://redis:6379/0
+      ALLOWED_TARGETS: ${ALLOWED_TARGETS:-localhost,127.0.0.1}
+      ALLOWED_ORIGINS: http://127.0.0.1:${WEB_PORT:-3000},http://localhost:${WEB_PORT:-3000}
+      ALLOWED_HOSTS: api,localhost,127.0.0.1
+      SCAN_TIMEOUT_SECONDS: ${SCAN_TIMEOUT_SECONDS:-300}
+      PORT_CONCURRENCY: ${PORT_CONCURRENCY:-50}
+      PORT_DELAY_MS: ${PORT_DELAY_MS:-0}
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [internal]
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Containerfile
+    image: localhost/vigia-backend:latest
+    pull_policy: build
+    command: ["worker"]
+    <<: *hardened
+    environment: *backend-env
+    depends_on:
+      api: { condition: service_healthy }
+    networks: [internal]
+
+  web:
+    build:
+      context: ./web
+      dockerfile: Containerfile
+      args:
+        API_URL: http://api:8080
+    image: localhost/vigia-web:latest
+    pull_policy: build
+    <<: *hardened
+    tmpfs: [/tmp, /app/.next/cache]
+    environment:
+      ALLOWED_HOSTS: localhost,127.0.0.1
+    # Único puerto publicado, y solo en loopback: no queda expuesto a tu red.
+    ports:
+      - "127.0.0.1:${WEB_PORT:-3000}:3000"
+    depends_on:
+      api: { condition: service_healthy }
+    networks: [internal]
+
+  # Objetivo de práctica con fallos a propósito. Solo con `make lab`.
+  lab:
+    image: docker.io/library/nginx:alpine
+    profiles: [lab]
+    restart: unless-stopped
+    volumes:
+      - ./lab/nginx.conf:/etc/nginx/nginx.conf:ro,z
+      - ./lab/html:/usr/share/nginx/html:ro,z
+    networks: [internal]
+
+networks:
+  internal:
+
+volumes:
+  pgdata:
