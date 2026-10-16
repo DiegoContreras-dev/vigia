@@ -1,0 +1,52 @@
+export type Severity = "critical" | "high" | "medium" | "low" | "info";
+
+export const SEVERITIES: Severity[] = ["critical", "high", "medium", "low", "info"];
+
+export const SEVERITY_LABEL: Record<Severity, string> = {
+  critical: "Crítica",
+  high: "Alta",
+  medium: "Media",
+  low: "Baja",
+  info: "Info",
+};
+
+export type Finding = {
+  module: string;
+  title: string;
+  severity: Severity;
+  evidence: string;
+  why: string;
+  fix: string;
+};
+
+export type ScanStatus = "queued" | "running" | "done" | "failed";
+
+export type Scan = {
+  id: string;
+  target: string;
+  modules: string[];
+  authorized: boolean;
+  options: { fullPorts: boolean };
+  status: ScanStatus;
+  error: string;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  findings: Finding[];
+  counts: Record<Severity, number>;
+};
+
+export type AppConfig = { allowedTargets: string[]; modules: string[] };
+
+export const MODULE_LABEL: Record<string, { name: string; hint: string }> = {
+  web: { name: "Seguridad web", hint: "Cabeceras, TLS, cookies, CORS y archivos expuestos" },
+  recon: { name: "Recon", hint: "DNS, WHOIS, subdominios, SPF/DMARC y AXFR" },
+  ports: { name: "Puertos", hint: "Puertos comunes abiertos y servicios (o 1-65535)" },
+};
+
+export const STATUS_LABEL: Record<ScanStatus, string> = {
+  queued: "En cola",
+  running: "Escaneando",
+  done: "Terminado",
+  failed: "Falló",
+};

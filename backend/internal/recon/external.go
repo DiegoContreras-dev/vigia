@@ -22,7 +22,20 @@ import (
 
 // ---- Conexiones a servicios de terceros ----
 
-var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+// nonPublic son rangos que IsGlobalUnicast() considera "globales" pero que no
+// lo son. Los de transición IPv6 (NAT64, 6to4, Teredo) incrustan una IPv4
+// arbitraria, incluida 127.0.0.1, dentro de una IPv6 de apariencia pública.
+var nonPublic = func() []netip.Prefix {
+	var out []netip.Prefix
+	for _, c := range []string{
+		"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "198.18.0.0/15",
+		"198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4",
+		"::/96", "64:ff9b::/96", "64:ff9b:1::/48", "100::/64", "2001::/32", "2001:db8::/32", "2002::/16", "fec0::/10",
+	} {
+		out = append(out, netip.MustParsePrefix(c))
+	}
+	return out
+}()
 
 // publicOnly rechaza, en el momento de conectar, cualquier dirección que no
 // sea pública. Los servidores WHOIS y crt.sh son terceros: lo que nos
@@ -39,7 +52,13 @@ func publicOnly(_, address string, _ syscall.RawConn) error {
 		return err
 	}
 	ip = ip.Unmap()
-	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || cgnat.Contains(ip) {
+	blocked := !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast()
+	for _, p := range nonPublic {
+		if p.Contains(ip) {
+			blocked = true
+		}
+	}
+	if blocked {
 		return fmt.Errorf("dirección no pública bloqueada: %s", ip)
 	}
 	return nil

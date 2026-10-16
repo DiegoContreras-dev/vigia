@@ -261,13 +261,16 @@ func TestScanNonDomainTarget(t *testing.T) {
 
 func TestPublicOnlyBlocksInternalAddresses(t *testing.T) {
 	blocked := []string{"127.0.0.1:43", "10.0.0.5:43", "172.16.3.1:43", "192.168.1.1:43", "169.254.169.254:43",
-		"100.64.0.1:43", "[::1]:43", "[fd00::1]:43", "[fe80::1]:43", "0.0.0.0:43", "[::ffff:127.0.0.1]:43", "224.0.0.1:43"}
+		"100.64.0.1:43", "[::1]:43", "[fd00::1]:43", "[fe80::1]:43", "0.0.0.0:43", "[::ffff:127.0.0.1]:43", "224.0.0.1:43",
+		// transición IPv6 con IPv4 interna incrustada, y rangos reservados
+		"[64:ff9b::7f00:1]:43", "[64:ff9b::a00:1]:43", "[2002:7f00:1::]:43", "[2002:a00:1::1]:43", "[2001::1]:43", "[::7f00:1]:43",
+		"240.0.0.1:43", "198.18.0.1:43", "0.1.2.3:43", "192.0.2.10:43", "[2001:db8::1]:43", "255.255.255.255:43"}
 	for _, a := range blocked {
 		if err := publicOnly("tcp", a, nil); err == nil {
 			t.Errorf("%s debía bloquearse", a)
 		}
 	}
-	for _, a := range []string{"8.8.8.8:43", "[2606:4700:4700::1111]:43", "193.0.6.139:43"} {
+	for _, a := range []string{"8.8.8.8:43", "[2606:4700:4700::1111]:43", "193.0.6.139:43", "[2001:67c:2e8:22::c100:68b]:43", "199.7.83.42:43"} {
 		if err := publicOnly("tcp", a, nil); err != nil {
 			t.Errorf("%s debía permitirse: %v", a, err)
 		}
