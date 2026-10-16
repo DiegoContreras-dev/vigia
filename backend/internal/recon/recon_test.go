@@ -309,3 +309,69 @@ func TestPublicHTTPClientBlocksLoopbackAndRedirects(t *testing.T) {
 		t.Error("el cliente público no debe llegar a loopback")
 	}
 }
+
+func TestWhoisChainDoesNotLoopBackToIANA(t *testing.T) {
+	// Reproduce la respuesta real de Verisign, que apunta de vuelta a IANA.
+	calls := []string{}
+	ianaAsked := ""
+	responses := map[string]string{
+		"whois.iana.org":         "% IANA WHOIS server\nrefer:        whois.verisign-grs.com\n",
+		"whois.verisign-grs.com": "Domain Name: EXAMPLE.COM\nRegistrar WHOIS Server: whois.iana.org\nRegistry Expiry Date: 2027-08-13T04:00:00Z\nRegistrar: RESERVED-Internet Assigned Numbers Authority\n",
+	}
+	q := func(_ context.Context, server, query string) (string, error) {
+		calls = append(calls, server)
+		if server == "whois.iana.org" {
+			ianaAsked = query
+		}
+		return responses[server], nil
+	}
+	reg, exp, err := whoisChain(context.Background(), "example.com", q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reg != "RESERVED-Internet Assigned Numbers Authority" || exp.Year() != 2027 {
+		t.Errorf("la respuesta útil se perdió: %q %v", reg, exp)
+	}
+	if len(calls) != 2 {
+		t.Errorf("no debía volver a IANA: %v", calls)
+	}
+	if ianaAsked != "com" {
+		t.Errorf("IANA debe consultarse por el TLD, no por el dominio: %q", ianaAsked)
+	}
+}
+
+func TestWhoisChainRejectsBogusReferral(t *testing.T) {
+	var asked []string
+	q := func(_ context.Context, server, _ string) (string, error) {
+		asked = append(asked, server)
+		return "refer: 127.0.0.1\n", nil
+	}
+	if _, _, err := whoisChain(context.Background(), "x.com", q); err != nil {
+		t.Fatal(err)
+	}
+	if len(asked) != 1 {
+		t.Errorf("una IP como destino de referencia no debe consultarse: %v", asked)
+	}
+}
+
+func TestWhoisChainErrors(t *testing.T) {
+	boom := func(context.Context, string, string) (string, error) { return "", errors.New("sin red") }
+	if _, _, err := whoisChain(context.Background(), "x.com", boom); err == nil {
+		t.Error("si el primer servidor falla debe devolver error")
+	}
+}
+
+func TestNullMX(t *testing.T) {
+	null := []*net.MX{{Host: ".", Pref: 0}}
+	if receivesMail(null) || receivesMail(nil) || !receivesMail([]*net.MX{{Host: "mx.ejemplo.test.", Pref: 10}}) {
+		t.Error("receivesMail mal")
+	}
+	m := &Module{R: fakeResolver{mx: map[string][]*net.MX{"nomail.test": null}}}
+	if fs := m.mailPolicy(context.Background(), "nomail.test"); len(fs) != 0 {
+		t.Errorf("con MX nulo no se evalúa SPF/DMARC: %+v", fs)
+	}
+	fs := m.dnsRecords(context.Background(), "nomail.test")
+	if len(fs) != 1 || !strings.Contains(fs[0].Evidence, "MX nulo") {
+		t.Errorf("%+v", fs)
+	}
+}

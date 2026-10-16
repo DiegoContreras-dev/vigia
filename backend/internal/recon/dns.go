@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"net"
 	"sort"
 	"strings"
 
@@ -19,11 +20,15 @@ func (m *Module) dnsRecords(ctx context.Context, host string) []model.Finding {
 		lines = append(lines, "A/AAAA: "+strings.Join(a, ", "))
 	}
 	if mx, err := m.R.LookupMX(ctx, host); err == nil {
-		var s []string
-		for _, r := range mx {
-			s = append(s, fmt.Sprintf("%s (prio %d)", strings.TrimSuffix(r.Host, "."), r.Pref))
+		if !receivesMail(mx) {
+			lines = append(lines, "MX: ninguno (MX nulo, RFC 7505: el dominio declara que no recibe correo)")
+		} else {
+			var s []string
+			for _, r := range mx {
+				s = append(s, fmt.Sprintf("%s (prio %d)", strings.TrimSuffix(r.Host, "."), r.Pref))
+			}
+			lines = append(lines, "MX: "+strings.Join(s, ", "))
 		}
-		lines = append(lines, "MX: "+strings.Join(s, ", "))
 	}
 	if ns, err := m.R.LookupNS(ctx, host); err == nil {
 		var s []string
@@ -60,7 +65,7 @@ func txtRecords(ctx context.Context, m *Module, name string) []string {
 // mailPolicy evalúa SPF y DMARC, solo si el dominio recibe correo (tiene MX).
 func (m *Module) mailPolicy(ctx context.Context, host string) []model.Finding {
 	mx, err := m.R.LookupMX(ctx, host)
-	if err != nil || len(mx) == 0 {
+	if err != nil || !receivesMail(mx) {
 		return nil
 	}
 	var spf, dmarc string
@@ -75,6 +80,17 @@ func (m *Module) mailPolicy(ctx context.Context, host string) []model.Finding {
 		}
 	}
 	return evalMail(spf, dmarc)
+}
+
+// receivesMail es falso si no hay MX o si solo hay un MX nulo (host "."), con
+// el que un dominio declara explícitamente que no recibe correo (RFC 7505).
+func receivesMail(mx []*net.MX) bool {
+	for _, r := range mx {
+		if h := strings.TrimSuffix(r.Host, "."); h != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // evalMail es la parte pura de la evaluación, separada para poder probarla.

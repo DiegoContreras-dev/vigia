@@ -72,7 +72,7 @@ func publicDialer(timeout time.Duration) *net.Dialer {
 // HTTPS y sin redirecciones a otros esquemas.
 func newPublicHTTPClient() *http.Client {
 	return &http.Client{
-		Timeout: 20 * time.Second,
+		Timeout: 40 * time.Second, // crt.sh es lento
 		Transport: &http.Transport{
 			Proxy:       nil,
 			DialContext: publicDialer(8 * time.Second).DialContext,
@@ -184,26 +184,62 @@ func parseWhois(text string) (registrar string, expires time.Time) {
 	return
 }
 
-func defaultWhois(ctx context.Context, domain string) (string, time.Time, error) {
+var whoisHostRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
+
+type whoisFn func(ctx context.Context, server, query string) (string, error)
+
+// whoisChain sigue las referencias IANA → registro → registrador. Las
+// respuestas se fusionan (primer valor no vacío de cada campo) y los servidores
+// ya consultados no se repiten: Verisign, por ejemplo, anuncia como
+// "Registrar WHOIS Server" a whois.iana.org, lo que cerraría un ciclo y
+// pisaría la respuesta útil con la de IANA.
+func whoisChain(ctx context.Context, domain string, query whoisFn) (string, time.Time, error) {
 	server := "whois.iana.org"
-	var last string
-	for hop := 0; hop < 3; hop++ {
-		text, err := whoisQuery(ctx, server, "43", domain)
+	visited := map[string]bool{}
+	var registrar string
+	var expires time.Time
+	var got bool
+	for hop := 0; hop < 4 && !visited[server]; hop++ {
+		visited[server] = true
+		// IANA se consulta por el TLD: siempre responde con el servidor WHOIS
+		// del registro. Por el dominio completo solo contestaría bien en el caso
+		// de dominios que IANA misma posee (como example.com).
+		q := domain
+		if server == "whois.iana.org" {
+			q = domain[strings.LastIndex(domain, ".")+1:]
+		}
+		text, err := query(ctx, server, q)
 		if err != nil {
-			if last != "" {
+			if got {
 				break
 			}
 			return "", time.Time{}, err
 		}
-		last = text
+		got = true
+		reg, exp := parseWhois(text)
+		if registrar == "" {
+			registrar = reg
+		}
+		if expires.IsZero() {
+			expires = exp
+		}
 		next := referRe.FindStringSubmatch(text)
-		if next == nil || strings.EqualFold(next[1], server) {
+		if next == nil {
 			break
 		}
-		server = next[1]
+		// El destino lo dicta un tercero: debe ser un nombre de host válido.
+		server = strings.ToLower(strings.TrimSuffix(next[1], "."))
+		if _, err := netip.ParseAddr(server); err == nil || !whoisHostRe.MatchString(server) {
+			break // ni IPs literales ni nombres mal formados
+		}
 	}
-	reg, exp := parseWhois(last)
-	return reg, exp, nil
+	return registrar, expires, nil
+}
+
+func defaultWhois(ctx context.Context, domain string) (string, time.Time, error) {
+	return whoisChain(ctx, domain, func(ctx context.Context, server, q string) (string, error) {
+		return whoisQuery(ctx, server, "43", q)
+	})
 }
 
 func (m *Module) whois(ctx context.Context, host string) []model.Finding {
