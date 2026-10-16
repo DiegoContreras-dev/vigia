@@ -1,0 +1,151 @@
+// Package allowlist decide qué objetivos puede tocar el escáner.
+//
+// Es la barrera principal de seguridad: lo que no está en la lista no se
+// escanea, ni siquiera por una redirección o un subdominio descubierto.
+package allowlist
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"regexp"
+	"strings"
+)
+
+var ErrNotAllowed = errors.New("el objetivo no está en la allowlist")
+
+// metadata es el endpoint de metadatos de nubes (AWS/GCP/Azure). Se bloquea
+// salvo que esté listado explícitamente como IP.
+var metadata = netip.MustParseAddr("169.254.169.254")
+
+var hostRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9_-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9_-]{0,61}[a-z0-9])?)*$`)
+
+type List struct {
+	names     map[string]struct{}
+	wildcards []string // ".example.com" para "*.example.com"
+	ips       map[netip.Addr]struct{}
+	prefixes  []netip.Prefix
+	entries   []string
+
+	// Lookup resuelve nombres; se reemplaza en tests.
+	Lookup func(ctx context.Context, host string) ([]netip.Addr, error)
+}
+
+// Parse lee una lista separada por comas: hostnames, "*.dominio", IPs o CIDR.
+func Parse(csv string) (*List, error) {
+	l := &List{
+		names: map[string]struct{}{},
+		ips:   map[netip.Addr]struct{}{},
+		Lookup: func(ctx context.Context, host string) ([]netip.Addr, error) {
+			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		},
+	}
+	for _, raw := range strings.Split(csv, ",") {
+		e := strings.ToLower(strings.TrimSpace(raw))
+		if e == "" {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(e, "*."):
+			suffix := e[1:]
+			if !hostRe.MatchString(strings.TrimPrefix(suffix, ".")) {
+				return nil, fmt.Errorf("entrada inválida %q", raw)
+			}
+			l.wildcards = append(l.wildcards, suffix)
+		case strings.Contains(e, "/"):
+			p, err := netip.ParsePrefix(e)
+			if err != nil {
+				return nil, fmt.Errorf("CIDR inválido %q: %w", raw, err)
+			}
+			l.prefixes = append(l.prefixes, p.Masked())
+		default:
+			if a, err := netip.ParseAddr(e); err == nil {
+				l.ips[a.Unmap()] = struct{}{}
+			} else if hostRe.MatchString(e) {
+				l.names[e] = struct{}{}
+			} else {
+				return nil, fmt.Errorf("entrada inválida %q", raw)
+			}
+		}
+		l.entries = append(l.entries, e)
+	}
+	return l, nil
+}
+
+// Entries devuelve las entradas normalizadas, para mostrarlas en la UI.
+func (l *List) Entries() []string { return append([]string(nil), l.entries...) }
+
+func normalize(h string) string {
+	h = strings.TrimSpace(strings.ToLower(h))
+	h = strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
+	return strings.TrimSuffix(h, ".")
+}
+
+func (l *List) allowsAddr(a netip.Addr) bool {
+	a = a.Unmap()
+	if _, ok := l.ips[a]; ok {
+		return true
+	}
+	if a == metadata {
+		return false
+	}
+	for _, p := range l.prefixes {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// AllowsHost indica si un hostname o IP literal está autorizado.
+func (l *List) AllowsHost(host string) bool {
+	h := normalize(host)
+	if h == "" {
+		return false
+	}
+	if a, err := netip.ParseAddr(h); err == nil {
+		return l.allowsAddr(a)
+	}
+	if _, ok := l.names[h]; ok {
+		return true
+	}
+	for _, w := range l.wildcards {
+		if strings.HasSuffix(h, w) && len(h) > len(w) {
+			return true
+		}
+	}
+	return false
+}
+
+// Resolve devuelve las IPs a las que se puede conectar para un host
+// autorizado. Quien conecta debe usar estas IPs directamente (sin volver a
+// resolver) para evitar DNS rebinding.
+func (l *List) Resolve(ctx context.Context, host string) ([]netip.Addr, error) {
+	h := normalize(host)
+	if !l.AllowsHost(h) {
+		return nil, fmt.Errorf("%w: %s", ErrNotAllowed, host)
+	}
+	if a, err := netip.ParseAddr(h); err == nil {
+		return []netip.Addr{a.Unmap()}, nil
+	}
+	addrs, err := l.Lookup(ctx, h)
+	if err != nil {
+		return nil, fmt.Errorf("no se pudo resolver %s: %w", h, err)
+	}
+	var out []netip.Addr
+	for _, a := range addrs {
+		a = a.Unmap()
+		if a == metadata {
+			if _, ok := l.ips[a]; !ok {
+				continue
+			}
+		}
+		out = append(out, a)
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%s no resuelve a una dirección permitida", h)
+	}
+	return out, nil
+}
