@@ -71,5 +71,16 @@ export const STATUS_LABEL: Record<ScanStatus, string> = {
   done: "Terminado",
   failed: "Falló",
 };
+
+export type ScanDiff = {
+  base: { id: string; target: string; createdAt: string };
+  current: { id: string; target: string; createdAt: string };
+  modules: string[];
+  new: Finding[];
+  resolved: Finding[];
+  persistent: Finding[];
+  counts: { new: number; resolved: number; persistent: number };
+};
+
 // Un rango de red IPv4 como 192.168.1.0/24. Solo admite el módulo de puertos.
 export const RANGE_RE = /^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/;

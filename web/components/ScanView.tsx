@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { api, duration, formatDate } from "@/lib/api";
 import { SEVERITIES, SEVERITY_LABEL, STATUS_LABEL, type Scan, type Severity } from "@/lib/types";
+import ScanCompare from "./ScanCompare";
 import SeverityBadge from "./SeverityBadge";
 
 export default function ScanView({ id }: { id: string }) {
@@ -159,6 +160,7 @@ export default function ScanView({ id }: { id: string }) {
               ))}
             </ol>
           )}
+          {scan.status === "done" && <ScanCompare scan={scan} />}
         </section>
       )}
     </>

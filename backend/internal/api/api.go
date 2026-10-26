@@ -68,6 +68,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/scans/{id}", s.getScan)
 	mux.HandleFunc("DELETE /api/scans/{id}", s.deleteScan)
 	mux.HandleFunc("GET /api/scans/{id}/report.md", s.getReport)
+	mux.HandleFunc("GET /api/scans/{id}/diff", s.getDiff)
 	mux.HandleFunc("POST /api/authorizations", s.createAuthorization)
 	mux.HandleFunc("GET /api/authorizations", s.listAuthorizations)
 	mux.HandleFunc("DELETE /api/authorizations/{id}", s.deleteAuthorization)
@@ -432,4 +433,56 @@ func (s *Server) deleteAuthorization(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+// getDiff compara el escaneo {id} con ?base=<id>. Sin base, usa el escaneo
+// terminado anterior del mismo objetivo.
+func (s *Server) getDiff(w http.ResponseWriter, r *http.Request) {
+	cur, err := s.store.Get(r.Context(), r.PathValue("id"))
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, "escaneo no encontrado")
+		return
+	}
+	if err != nil {
+		s.log.Error("diff: leer escaneo", "err", err)
+		writeErr(w, http.StatusInternalServerError, "error interno")
+		return
+	}
+	baseID := r.URL.Query().Get("base")
+	if baseID == "" {
+		all, err := s.store.List(r.Context(), 200)
+		if err != nil {
+			s.log.Error("diff: listar", "err", err)
+			writeErr(w, http.StatusInternalServerError, "error interno")
+			return
+		}
+		// List viene del más nuevo al más antiguo: el primero anterior al actual.
+		for _, c := range all {
+			if c.ID != cur.ID && c.Status == model.StatusDone && c.CreatedAt.Before(cur.CreatedAt) &&
+				strings.EqualFold(strings.TrimSpace(c.Target), strings.TrimSpace(cur.Target)) {
+				baseID = c.ID
+				break
+			}
+		}
+		if baseID == "" {
+			writeErr(w, http.StatusNotFound, "no hay un escaneo anterior de este objetivo con el que comparar")
+			return
+		}
+	}
+	base, err := s.store.Get(r.Context(), baseID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, "el escaneo base no existe")
+		return
+	}
+	if err != nil {
+		s.log.Error("diff: leer base", "err", err)
+		writeErr(w, http.StatusInternalServerError, "error interno")
+		return
+	}
+	d, err := report.Diff(base, cur)
+	if errors.Is(err, report.ErrDiff) {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, d)
 }

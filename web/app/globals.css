@@ -175,3 +175,13 @@ fieldset:disabled { opacity: 0.5; }
 
 .cvss { font: 600 0.75rem var(--mono); color: var(--muted); }
 .vector { font: 0.75rem var(--mono); color: var(--muted); word-break: break-all; }
+
+.compare { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border); }
+.compare-controls { display: flex; gap: 12px; align-items: end; flex-wrap: wrap; }
+.compare-controls .field { flex: 1 1 280px; }
+.diff-summary { display: flex; gap: 16px; flex-wrap: wrap; margin: 16px 0 8px; padding: 0; list-style: none; }
+.diff-summary li { padding: 8px 14px; border-radius: 8px; background: var(--surface-2); font-weight: 600; }
+.diff-new { color: var(--danger); }
+.diff-resolved { color: var(--accent); }
+.diff-list { list-style: none; margin: 8px 0 16px; padding: 0; display: grid; gap: 6px; }
+.diff-list li { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
