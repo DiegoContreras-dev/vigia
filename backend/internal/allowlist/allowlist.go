@@ -140,6 +140,9 @@ func (l *List) Resolve(ctx context.Context, host string) ([]netip.Addr, error) {
 	if err != nil {
 		return nil, fmt.Errorf("no se pudo resolver %s: %w", h, err)
 	}
+	// Un comodín cubre subdominios que puede crear cualquiera con acceso al DNS
+	// del dominio, así que no debe llevarnos a la red interna.
+	wildcardOnly := l.wildcardOnly(h)
 	var out []netip.Addr
 	for _, a := range addrs {
 		a = a.Unmap()
@@ -148,10 +151,34 @@ func (l *List) Resolve(ctx context.Context, host string) ([]netip.Addr, error) {
 				continue
 			}
 		}
+		if wildcardOnly && isInternal(a) && !l.allowsAddr(a) {
+			continue
+		}
 		out = append(out, a)
 	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("%s no resuelve a una dirección permitida", h)
 	}
 	return out, nil
+}
+
+// wildcardOnly indica si el host está autorizado solo por un comodín, no por
+// aparecer con su nombre exacto en la lista.
+func (l *List) wildcardOnly(h string) bool {
+	if _, ok := l.names[h]; ok {
+		return false
+	}
+	for _, w := range l.wildcards {
+		if strings.HasSuffix(h, w) && len(h) > len(w) {
+			return true
+		}
+	}
+	return false
+}
+
+// isInternal es true para direcciones que no son de Internet público:
+// loopback, privadas, link-local, no especificadas y multicast.
+func isInternal(a netip.Addr) bool {
+	return a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() ||
+		a.IsLinkLocalMulticast() || a.IsMulticast() || a.IsUnspecified()
 }

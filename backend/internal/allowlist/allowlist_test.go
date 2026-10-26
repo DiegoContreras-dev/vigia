@@ -111,3 +111,33 @@ func TestResolve(t *testing.T) {
 	}
 	_ = ips
 }
+
+func TestResolveComodinNoLlegaARedInterna(t *testing.T) {
+	l := mustParse(t, "*.corp.test, fijo.test, 10.1.0.0/16")
+	l.Lookup = func(_ context.Context, host string) ([]netip.Addr, error) {
+		switch host {
+		case "a.corp.test":
+			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+		case "b.corp.test":
+			return []netip.Addr{netip.MustParseAddr("10.1.2.3")}, nil
+		case "c.corp.test":
+			return []netip.Addr{netip.MustParseAddr("203.0.113.7")}, nil
+		case "fijo.test":
+			return []netip.Addr{netip.MustParseAddr("192.168.0.9")}, nil
+		}
+		return nil, errors.New("nxdomain")
+	}
+	ctx := context.Background()
+	if _, err := l.Resolve(ctx, "a.corp.test"); err == nil {
+		t.Error("un subdominio comodín que apunta a loopback debe rechazarse")
+	}
+	if ips, err := l.Resolve(ctx, "b.corp.test"); err != nil || len(ips) != 1 {
+		t.Errorf("una IP interna cubierta por un CIDR listado sí se permite: %v %v", ips, err)
+	}
+	if _, err := l.Resolve(ctx, "c.corp.test"); err != nil {
+		t.Errorf("una IP pública vía comodín debe permitirse: %v", err)
+	}
+	if _, err := l.Resolve(ctx, "fijo.test"); err != nil {
+		t.Errorf("un nombre exacto listado es de confianza aunque sea privado: %v", err)
+	}
+}
