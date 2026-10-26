@@ -27,7 +27,16 @@ func Markdown(s model.Scan) string {
 	if s.Error != "" {
 		fmt.Fprintf(&b, "- **Error:** %s\n", s.Error)
 	}
-	b.WriteString("- **Autorización:** el usuario confirmó que el objetivo es propio o está autorizado.\n\n")
+	if a := s.Authorization; a != nil {
+		fmt.Fprintf(&b, "- **Autorización:** %s — firma %s (%s)\n- **Alcance autorizado:** %s\n- **Vigencia:** %s al %s\n",
+			a.Client, a.SignerName, a.SignerRole, a.Scope, a.ValidFrom.Format("2006-01-02"), a.ValidUntil.Format("2006-01-02"))
+		if a.DocumentRef != "" {
+			fmt.Fprintf(&b, "- **Documento:** %s\n", a.DocumentRef)
+		}
+		b.WriteString("\n")
+	} else {
+		b.WriteString("- **Autorización:** objetivo propio (laboratorio o equipo local); no requiere autorización de un tercero.\n\n")
+	}
 
 	s.ComputeCounts()
 	b.WriteString("## Resumen\n\n| Severidad | Hallazgos |\n|---|---|\n")

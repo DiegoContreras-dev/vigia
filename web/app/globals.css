@@ -56,6 +56,9 @@ a { color: var(--accent); text-underline-offset: 3px; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 .site-header, main, .site-footer { width: min(960px, 100% - 32px); margin-inline: auto; }
+.site-header nav { display: flex; gap: 20px; align-items: baseline; flex-wrap: wrap; }
+.site-header nav a:not(.brand) { color: var(--muted); text-decoration: none; font-weight: 600; }
+.site-header nav a:not(.brand):hover { color: var(--text); text-decoration: underline; }
 .site-header { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding: 24px 0 8px; }
 .brand { font: 700 1.4rem var(--mono); color: var(--text); text-decoration: none; letter-spacing: 0.02em; }
 .brand-mark { color: var(--accent); margin-right: 8px; }
@@ -70,7 +73,7 @@ h1.target { font: 700 1.4rem var(--mono); word-break: break-all; }
 .form { display: grid; gap: 20px; }
 .field { display: grid; gap: 6px; }
 label, legend { font-weight: 600; }
-input[type="text"], input:not([type]) {
+input[type="text"], input[type="date"], input:not([type]), select, textarea {
   width: 100%; padding: 12px 14px; font: 1rem var(--mono);
   background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px;
 }
@@ -157,5 +160,18 @@ pre { margin: 8px 0 0; padding: 12px; overflow-x: auto; background: var(--surfac
   .panel { padding: 16px; }
   .primary { width: 100%; text-align: center; }
 }
+
+select, textarea { font: 1rem var(--sans); }
+textarea { font-family: var(--mono); resize: vertical; }
+code { font: 0.85em var(--mono); background: var(--surface-2); padding: 1px 6px; border-radius: 4px; }
+.mono { font-family: var(--mono); font-size: 0.85rem; word-break: break-word; }
+.grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+.notice { margin: 0; padding: 12px 14px; border-radius: 8px; background: var(--surface-2); border-left: 4px solid var(--sev-low); }
+fieldset:disabled { opacity: 0.5; }
+
+.auth-vigente { color: var(--accent); }
+.auth-vencida { color: var(--danger); }
+.auth-futura { color: var(--sev-medium); }
+
 .cvss { font: 600 0.75rem var(--mono); color: var(--muted); }
 .vector { font: 0.75rem var(--mono); color: var(--muted); word-break: break-all; }

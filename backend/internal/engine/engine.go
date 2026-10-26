@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"vigia/internal/authz"
 	"vigia/internal/config"
 	"vigia/internal/model"
 	"vigia/internal/portscan"
@@ -52,9 +53,13 @@ func (e *Engine) Run(ctx context.Context, s model.Scan) ([]model.Finding, error)
 	if err != nil {
 		return nil, err
 	}
-	// Segunda comprobación (la API ya validó): defensa en profundidad.
+	// Segunda comprobación (la API ya validó): defensa en profundidad. La
+	// autorización se revisa otra vez porque pudo vencer mientras esperaba en cola.
 	if !t.AllowedBy(e.cfg.Allow) {
 		return nil, fmt.Errorf("el objetivo %q no está en la allowlist", t.Host)
+	}
+	if err := authz.Require(s.Authorization, time.Now(), t); err != nil {
+		return nil, err
 	}
 	env := &scanner.Env{
 		Allow:           e.cfg.Allow,

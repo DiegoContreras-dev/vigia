@@ -22,6 +22,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               </span>
               Vigía
             </Link>
+            <Link href="/">Escaneos</Link>
+            <Link href="/autorizaciones">Autorizaciones</Link>
           </nav>
           <p className="tagline">Solo contra objetivos tuyos o autorizados</p>
         </header>

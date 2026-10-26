@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"vigia/internal/allowlist"
+	"vigia/internal/authz"
 	"vigia/internal/config"
 	"vigia/internal/engine"
 	"vigia/internal/model"
@@ -24,7 +26,11 @@ import (
 
 // Store es lo que la API necesita de la base de datos (permite tests).
 type Store interface {
-	Create(ctx context.Context, target string, modules []string, authorized bool, opts model.Options) (string, error)
+	Create(ctx context.Context, target string, modules []string, authorized bool, opts model.Options, authID *string) (string, error)
+	CreateAuthorization(ctx context.Context, a model.Authorization) (string, error)
+	GetAuthorization(ctx context.Context, id string) (model.Authorization, error)
+	ListAuthorizations(ctx context.Context) ([]model.Authorization, error)
+	DeleteAuthorization(ctx context.Context, id string) error
 	Get(ctx context.Context, id string) (model.Scan, error)
 	List(ctx context.Context, limit int) ([]model.Scan, error)
 	Delete(ctx context.Context, id string) error
@@ -62,6 +68,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/scans/{id}", s.getScan)
 	mux.HandleFunc("DELETE /api/scans/{id}", s.deleteScan)
 	mux.HandleFunc("GET /api/scans/{id}/report.md", s.getReport)
+	mux.HandleFunc("POST /api/authorizations", s.createAuthorization)
+	mux.HandleFunc("GET /api/authorizations", s.listAuthorizations)
+	mux.HandleFunc("DELETE /api/authorizations/{id}", s.deleteAuthorization)
 	return s.guard(mux)
 }
 
@@ -157,6 +166,10 @@ type createReq struct {
 	Modules    []string `json:"modules"`
 	Authorized bool     `json:"authorized"`
 	FullPorts  bool     `json:"fullPorts"`
+
+	// AuthorizationID es la autorización por escrito que respalda el escaneo.
+	// Es obligatoria salvo para objetivos propios (lab, localhost).
+	AuthorizationID string `json:"authorizationId"`
 }
 
 func (s *Server) createScan(w http.ResponseWriter, r *http.Request) {
@@ -179,6 +192,25 @@ func (s *Server) createScan(w http.ResponseWriter, r *http.Request) {
 	}
 	if !t.AllowedBy(s.cfg.Allow) {
 		writeErr(w, http.StatusForbidden, "el objetivo "+t.Host+" no está en la allowlist (ALLOWED_TARGETS)")
+		return
+	}
+	var auth *model.Authorization
+	var authID *string
+	if req.AuthorizationID != "" {
+		a, err := s.store.GetAuthorization(r.Context(), req.AuthorizationID)
+		if errors.Is(err, store.ErrAuthNotFound) {
+			writeErr(w, http.StatusBadRequest, "autorización no encontrada")
+			return
+		}
+		if err != nil {
+			s.log.Error("leer autorización", "err", err)
+			writeErr(w, http.StatusInternalServerError, "error interno")
+			return
+		}
+		auth, authID = &a, &req.AuthorizationID
+	}
+	if err := authz.Require(auth, time.Now(), t); err != nil {
+		writeErr(w, http.StatusForbidden, err.Error())
 		return
 	}
 	mods := req.Modules
@@ -209,7 +241,7 @@ func (s *Server) createScan(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	id, err := s.store.Create(r.Context(), t.Raw, clean, true, model.Options{FullPorts: req.FullPorts})
+	id, err := s.store.Create(r.Context(), t.Raw, clean, true, model.Options{FullPorts: req.FullPorts}, authID)
 	if err != nil {
 		s.log.Error("crear escaneo", "err", err)
 		writeErr(w, http.StatusInternalServerError, "no se pudo crear el escaneo")
@@ -292,4 +324,112 @@ func reportName(sc model.Scan) string {
 		return '_'
 	}, sc.Target))
 	return "vigia-" + host + "-" + sc.ID[:8] + ".md"
+}
+
+type authReq struct {
+	Client      string `json:"client"`
+	SignerName  string `json:"signerName"`
+	SignerRole  string `json:"signerRole"`
+	Scope       string `json:"scope"`
+	ValidFrom   string `json:"validFrom"`
+	ValidUntil  string `json:"validUntil"`
+	DocumentRef string `json:"documentRef"`
+	Notes       string `json:"notes"`
+}
+
+// parseWhen acepta RFC 3339 o una fecha AAAA-MM-DD. Una fecha de fin vale
+// hasta el final de ese día.
+func parseWhen(v string, endOfDay bool) (time.Time, error) {
+	if t, err := time.Parse(time.RFC3339, v); err == nil {
+		return t, nil
+	}
+	t, err := time.Parse("2006-01-02", v)
+	if err != nil {
+		return time.Time{}, errors.New("fecha inválida: usa AAAA-MM-DD")
+	}
+	if endOfDay {
+		t = t.Add(24*time.Hour - time.Second)
+	}
+	return t, nil
+}
+
+func (s *Server) createAuthorization(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	var req authReq
+	if err := dec.Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "JSON inválido")
+		return
+	}
+	a := model.Authorization{
+		Client: strings.TrimSpace(req.Client), SignerName: strings.TrimSpace(req.SignerName),
+		SignerRole: strings.TrimSpace(req.SignerRole), Scope: strings.TrimSpace(req.Scope),
+		DocumentRef: strings.TrimSpace(req.DocumentRef), Notes: strings.TrimSpace(req.Notes),
+	}
+	switch {
+	case a.Client == "" || a.SignerName == "" || a.SignerRole == "":
+		writeErr(w, http.StatusBadRequest, "cliente, nombre y cargo de quien firma son obligatorios")
+		return
+	case len(a.Client) > 200 || len(a.SignerName) > 200 || len(a.SignerRole) > 200 || len(a.Scope) > 2000 || len(a.DocumentRef) > 500 || len(a.Notes) > 2000:
+		writeErr(w, http.StatusBadRequest, "algún campo es demasiado largo")
+		return
+	}
+	if l, err := allowlist.Parse(a.Scope); err != nil || len(l.Entries()) == 0 {
+		msg := "el alcance debe listar al menos un dominio, IP o CIDR"
+		if err != nil {
+			msg = "alcance inválido: " + err.Error()
+		}
+		writeErr(w, http.StatusBadRequest, msg)
+		return
+	}
+	var err error
+	if a.ValidFrom, err = parseWhen(req.ValidFrom, false); err != nil {
+		writeErr(w, http.StatusBadRequest, "validFrom: "+err.Error())
+		return
+	}
+	if a.ValidUntil, err = parseWhen(req.ValidUntil, true); err != nil {
+		writeErr(w, http.StatusBadRequest, "validUntil: "+err.Error())
+		return
+	}
+	if !a.ValidUntil.After(a.ValidFrom) {
+		writeErr(w, http.StatusBadRequest, "la fecha de término debe ser posterior a la de inicio")
+		return
+	}
+	id, err := s.store.CreateAuthorization(r.Context(), a)
+	if err != nil {
+		s.log.Error("crear autorización", "err", err)
+		writeErr(w, http.StatusInternalServerError, "no se pudo guardar la autorización")
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]string{"id": id})
+}
+
+func (s *Server) listAuthorizations(w http.ResponseWriter, r *http.Request) {
+	as, err := s.store.ListAuthorizations(r.Context())
+	if err != nil {
+		s.log.Error("listar autorizaciones", "err", err)
+		writeErr(w, http.StatusInternalServerError, "no se pudo listar")
+		return
+	}
+	now := time.Now()
+	for i := range as {
+		as[i].Status = as[i].StatusAt(now)
+	}
+	writeJSON(w, http.StatusOK, as)
+}
+
+func (s *Server) deleteAuthorization(w http.ResponseWriter, r *http.Request) {
+	err := s.store.DeleteAuthorization(r.Context(), r.PathValue("id"))
+	switch {
+	case errors.Is(err, store.ErrAuthNotFound):
+		writeErr(w, http.StatusNotFound, "autorización no encontrada")
+	case errors.Is(err, store.ErrAuthInUse):
+		writeErr(w, http.StatusConflict, "no se puede borrar: respalda escaneos ya realizados")
+	case err != nil:
+		s.log.Error("borrar autorización", "err", err)
+		writeErr(w, http.StatusInternalServerError, "error interno")
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
 }

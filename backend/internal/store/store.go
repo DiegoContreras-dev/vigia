@@ -16,7 +16,11 @@ import (
 	"vigia/internal/model"
 )
 
-var ErrNotFound = errors.New("escaneo no encontrado")
+var (
+	ErrNotFound     = errors.New("escaneo no encontrado")
+	ErrAuthNotFound = errors.New("autorización no encontrada")
+	ErrAuthInUse    = errors.New("la autorización tiene escaneos asociados")
+)
 
 const schema = `
 CREATE TABLE IF NOT EXISTS scans (
@@ -31,6 +35,19 @@ CREATE TABLE IF NOT EXISTS scans (
   started_at  TIMESTAMPTZ,
   finished_at TIMESTAMPTZ
 );
+CREATE TABLE IF NOT EXISTS authorizations (
+  id           TEXT PRIMARY KEY,
+  client       TEXT NOT NULL,
+  signer_name  TEXT NOT NULL,
+  signer_role  TEXT NOT NULL,
+  scope        TEXT NOT NULL,
+  valid_from   TIMESTAMPTZ NOT NULL,
+  valid_until  TIMESTAMPTZ NOT NULL,
+  document_ref TEXT NOT NULL DEFAULT '',
+  notes        TEXT NOT NULL DEFAULT '',
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE scans ADD COLUMN IF NOT EXISTS authorization_id TEXT REFERENCES authorizations(id);
 CREATE TABLE IF NOT EXISTS findings (
   id       BIGSERIAL PRIMARY KEY,
   scan_id  TEXT NOT NULL REFERENCES scans(id) ON DELETE CASCADE,
@@ -106,21 +123,21 @@ func newID() string {
 func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
 
 // Create inserta un escaneo en estado queued y devuelve su id.
-func (s *Store) Create(ctx context.Context, target string, modules []string, authorized bool, opts model.Options) (string, error) {
+func (s *Store) Create(ctx context.Context, target string, modules []string, authorized bool, opts model.Options, authID *string) (string, error) {
 	id := newID()
 	o, _ := json.Marshal(opts)
 	_, err := s.pool.Exec(ctx,
-		`INSERT INTO scans (id, target, modules, authorized, options, status) VALUES ($1,$2,$3,$4,$5,$6)`,
-		id, target, modules, authorized, o, model.StatusQueued)
+		`INSERT INTO scans (id, target, modules, authorized, options, status, authorization_id) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+		id, target, modules, authorized, o, model.StatusQueued, authID)
 	return id, err
 }
 
-const scanCols = `id, target, modules, authorized, options, status, error, created_at, started_at, finished_at`
+const scanCols = `id, target, modules, authorized, options, status, error, created_at, started_at, finished_at, authorization_id`
 
 func scanRow(r pgx.Row) (model.Scan, error) {
 	var sc model.Scan
 	var opts []byte
-	err := r.Scan(&sc.ID, &sc.Target, &sc.Modules, &sc.Authorized, &opts, &sc.Status, &sc.Error, &sc.CreatedAt, &sc.StartedAt, &sc.FinishedAt)
+	err := r.Scan(&sc.ID, &sc.Target, &sc.Modules, &sc.Authorized, &opts, &sc.Status, &sc.Error, &sc.CreatedAt, &sc.StartedAt, &sc.FinishedAt, &sc.AuthorizationID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return sc, ErrNotFound
 	}
@@ -137,6 +154,13 @@ func (s *Store) Get(ctx context.Context, id string) (model.Scan, error) {
 	sc, err := scanRow(s.pool.QueryRow(ctx, `SELECT `+scanCols+` FROM scans WHERE id=$1`, id))
 	if err != nil {
 		return sc, err
+	}
+	if sc.AuthorizationID != nil {
+		a, err := s.GetAuthorization(ctx, *sc.AuthorizationID)
+		if err != nil {
+			return sc, err
+		}
+		sc.Authorization = &a
 	}
 	rows, err := s.pool.Query(ctx,
 		`SELECT module, title, severity, evidence, why, fix, cvss, vector, estimated FROM findings WHERE scan_id=$1 ORDER BY position`, id)
@@ -169,7 +193,7 @@ FROM scans ORDER BY created_at DESC LIMIT $1`, limit)
 	for rows.Next() {
 		var sc model.Scan
 		var opts, counts []byte
-		if err := rows.Scan(&sc.ID, &sc.Target, &sc.Modules, &sc.Authorized, &opts, &sc.Status, &sc.Error, &sc.CreatedAt, &sc.StartedAt, &sc.FinishedAt, &counts); err != nil {
+		if err := rows.Scan(&sc.ID, &sc.Target, &sc.Modules, &sc.Authorized, &opts, &sc.Status, &sc.Error, &sc.CreatedAt, &sc.StartedAt, &sc.FinishedAt, &sc.AuthorizationID, &counts); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal(opts, &sc.Options)
@@ -257,6 +281,69 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
+	}
+	return nil
+}
+
+const authCols = `id, client, signer_name, signer_role, scope, valid_from, valid_until, document_ref, notes, created_at`
+
+func scanAuth(r pgx.Row) (model.Authorization, error) {
+	var a model.Authorization
+	err := r.Scan(&a.ID, &a.Client, &a.SignerName, &a.SignerRole, &a.Scope, &a.ValidFrom, &a.ValidUntil, &a.DocumentRef, &a.Notes, &a.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return a, ErrAuthNotFound
+	}
+	a.Status = a.StatusAt(time.Now())
+	return a, err
+}
+
+// CreateAuthorization guarda una autorización y devuelve su id.
+func (s *Store) CreateAuthorization(ctx context.Context, a model.Authorization) (string, error) {
+	id := newID()
+	_, err := s.pool.Exec(ctx,
+		`INSERT INTO authorizations (id, client, signer_name, signer_role, scope, valid_from, valid_until, document_ref, notes)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+		id, a.Client, a.SignerName, a.SignerRole, a.Scope, a.ValidFrom, a.ValidUntil, a.DocumentRef, a.Notes)
+	return id, err
+}
+
+func (s *Store) GetAuthorization(ctx context.Context, id string) (model.Authorization, error) {
+	return scanAuth(s.pool.QueryRow(ctx, `SELECT `+authCols+` FROM authorizations WHERE id=$1`, id))
+}
+
+func (s *Store) ListAuthorizations(ctx context.Context) ([]model.Authorization, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+authCols+` FROM authorizations ORDER BY created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []model.Authorization{}
+	for rows.Next() {
+		a, err := scanAuth(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// DeleteAuthorization no borra una autorización que respalda escaneos: son el
+// registro de por qué se pudo escanear.
+func (s *Store) DeleteAuthorization(ctx context.Context, id string) error {
+	var used bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM scans WHERE authorization_id=$1)`, id).Scan(&used); err != nil {
+		return err
+	}
+	if used {
+		return ErrAuthInUse
+	}
+	tag, err := s.pool.Exec(ctx, `DELETE FROM authorizations WHERE id=$1`, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrAuthNotFound
 	}
 	return nil
 }

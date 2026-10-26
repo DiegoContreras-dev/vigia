@@ -2,13 +2,16 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"vigia/internal/allowlist"
 	"vigia/internal/config"
@@ -17,12 +20,15 @@ import (
 )
 
 type fakeStore struct {
-	created []string
-	deleted []string
-	scans   map[string]model.Scan
+	created  []string
+	deleted  []string
+	scans    map[string]model.Scan
+	auths    map[string]model.Authorization
+	lastMods []string
 }
 
-func (f *fakeStore) Create(_ context.Context, target string, modules []string, authorized bool, opts model.Options) (string, error) {
+func (f *fakeStore) Create(_ context.Context, target string, modules []string, authorized bool, opts model.Options, authID *string) (string, error) {
+	f.lastMods = modules
 	id := "id" + target
 	f.created = append(f.created, target)
 	if f.scans == nil {
@@ -61,7 +67,7 @@ func (q *fakeQueue) Ping(context.Context) error { return nil }
 
 func newServer(t *testing.T) (http.Handler, *fakeStore, *fakeQueue) {
 	t.Helper()
-	l, err := allowlist.Parse("lab, 127.0.0.1")
+	l, err := allowlist.Parse("lab, 127.0.0.1, cliente.test, *.cliente.test, 10.20.30.0/24")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,4 +217,142 @@ func TestCreateScanSinColnoQuedaEncolado(t *testing.T) {
 	if len(st.deleted) != 1 {
 		t.Errorf("el escaneo huérfano no se descartó: %v", st.deleted)
 	}
+}
+
+// addAuth registra una autorización directamente en el fake y devuelve su id.
+func addAuth(st *fakeStore, scope string, from, until time.Time) string {
+	id, _ := st.CreateAuthorization(context.Background(), model.Authorization{
+		Client: "Cliente SA", SignerName: "Ana Pérez", SignerRole: "Gerente TI",
+		Scope: scope, ValidFrom: from, ValidUntil: until,
+	})
+	return id
+}
+
+func postScan(h http.Handler, target, authID string, mods ...string) *httptest.ResponseRecorder {
+	body := map[string]any{"target": target, "authorized": true, "authorizationId": authID}
+	if len(mods) > 0 {
+		body["modules"] = mods
+	}
+	b, _ := json.Marshal(body)
+	return do(h, http.MethodPost, "/api/scans", string(b), nil)
+}
+
+func TestEscaneoDeTerceroExigeAutorizacion(t *testing.T) {
+	h, st, _ := newServer(t)
+	now := time.Now()
+
+	if w := postScan(h, "cliente.test", ""); w.Code != http.StatusForbidden {
+		t.Errorf("sin autorización: %d, quería 403", w.Code)
+	}
+	if w := postScan(h, "lab", ""); w.Code != http.StatusAccepted {
+		t.Errorf("un objetivo propio no la necesita: %d", w.Code)
+	}
+	if w := postScan(h, "cliente.test", "inexistente"); w.Code != http.StatusBadRequest {
+		t.Errorf("autorización inexistente: %d, quería 400", w.Code)
+	}
+
+	vigente := addAuth(st, "cliente.test", now.Add(-time.Hour), now.Add(time.Hour))
+	if w := postScan(h, "cliente.test", vigente); w.Code != http.StatusAccepted {
+		t.Errorf("autorización vigente: %d (%s)", w.Code, w.Body.String())
+	}
+	vencida := addAuth(st, "cliente.test", now.Add(-48*time.Hour), now.Add(-time.Hour))
+	if w := postScan(h, "cliente.test", vencida); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "vencida") {
+		t.Errorf("autorización vencida: %d %s", w.Code, w.Body.String())
+	}
+	futura := addAuth(st, "cliente.test", now.Add(time.Hour), now.Add(48*time.Hour))
+	if w := postScan(h, "cliente.test", futura); w.Code != http.StatusForbidden {
+		t.Errorf("autorización futura: %d", w.Code)
+	}
+	otro := addAuth(st, "otro.test", now.Add(-time.Hour), now.Add(time.Hour))
+	if w := postScan(h, "cliente.test", otro); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "alcance") {
+		t.Errorf("fuera del alcance: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestRangos(t *testing.T) {
+	h, st, _ := newServer(t)
+	now := time.Now()
+	cubre := addAuth(st, "10.20.30.0/24", now.Add(-time.Hour), now.Add(time.Hour))
+	parcial := addAuth(st, "10.20.30.0/25", now.Add(-time.Hour), now.Add(time.Hour))
+
+	if w := postScan(h, "10.20.30.0/24", cubre); w.Code != http.StatusAccepted {
+		t.Fatalf("rango cubierto: %d %s", w.Code, w.Body.String())
+	}
+	if len(st.lastMods) != 1 || st.lastMods[0] != "ports" {
+		t.Errorf("un rango solo usa ports, obtuvo %v", st.lastMods)
+	}
+	if w := postScan(h, "10.20.30.0/24", cubre, "web"); w.Code != http.StatusBadRequest {
+		t.Errorf("web sobre un rango: %d, quería 400", w.Code)
+	}
+	if w := postScan(h, "10.20.30.0/24", parcial); w.Code != http.StatusForbidden {
+		t.Errorf("autorización que cubre solo la mitad: %d, quería 403", w.Code)
+	}
+	if w := postScan(h, "10.20.0.0/16", cubre); w.Code != http.StatusBadRequest {
+		t.Errorf("rango mayor a /24: %d, quería 400", w.Code)
+	}
+	if w := postScan(h, "10.99.0.0/24", cubre); w.Code != http.StatusForbidden {
+		t.Errorf("rango fuera de ALLOWED_TARGETS: %d, quería 403", w.Code)
+	}
+}
+
+func TestCrearAutorizacion(t *testing.T) {
+	h, st, _ := newServer(t)
+	ok := `{"client":"Cliente SA","signerName":"Ana Pérez","signerRole":"Gerente TI","scope":"cliente.test, 10.20.30.0/24","validFrom":"2026-10-01","validUntil":"2026-12-31","documentRef":"Contrato 114"}`
+	if w := do(h, http.MethodPost, "/api/authorizations", ok, nil); w.Code != http.StatusCreated {
+		t.Fatalf("autorización válida: %d %s", w.Code, w.Body.String())
+	}
+	a := st.auths["a1"]
+	if a.ValidUntil.Hour() != 23 {
+		t.Errorf("una fecha de término vale hasta el fin del día, obtuvo %v", a.ValidUntil)
+	}
+	bad := map[string]string{
+		"sin firmante":        `{"client":"X","signerName":"","signerRole":"Y","scope":"a.test","validFrom":"2026-10-01","validUntil":"2026-12-31"}`,
+		"alcance vacío":       `{"client":"X","signerName":"Z","signerRole":"Y","scope":"","validFrom":"2026-10-01","validUntil":"2026-12-31"}`,
+		"alcance inválido":    `{"client":"X","signerName":"Z","signerRole":"Y","scope":"no es dominio!","validFrom":"2026-10-01","validUntil":"2026-12-31"}`,
+		"fin antes de inicio": `{"client":"X","signerName":"Z","signerRole":"Y","scope":"a.test","validFrom":"2026-12-31","validUntil":"2026-10-01"}`,
+		"fecha inválida":      `{"client":"X","signerName":"Z","signerRole":"Y","scope":"a.test","validFrom":"ayer","validUntil":"2026-12-31"}`,
+	}
+	for name, body := range bad {
+		if w := do(h, http.MethodPost, "/api/authorizations", body, nil); w.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d, quería 400", name, w.Code)
+		}
+	}
+	w := do(h, http.MethodGet, "/api/authorizations", "", nil)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"status":`) {
+		t.Errorf("listado: %d %s", w.Code, w.Body.String())
+	}
+	if w := do(h, http.MethodDelete, "/api/authorizations/a1", "", nil); w.Code != http.StatusConflict {
+		t.Errorf("borrar una autorización en uso: %d, quería 409", w.Code)
+	}
+}
+
+func (f *fakeStore) CreateAuthorization(_ context.Context, a model.Authorization) (string, error) {
+	if f.auths == nil {
+		f.auths = map[string]model.Authorization{}
+	}
+	a.ID = "a" + strconv.Itoa(len(f.auths)+1)
+	f.auths[a.ID] = a
+	return a.ID, nil
+}
+
+func (f *fakeStore) GetAuthorization(_ context.Context, id string) (model.Authorization, error) {
+	if a, ok := f.auths[id]; ok {
+		return a, nil
+	}
+	return model.Authorization{}, store.ErrAuthNotFound
+}
+
+func (f *fakeStore) ListAuthorizations(context.Context) ([]model.Authorization, error) {
+	out := []model.Authorization{}
+	for _, a := range f.auths {
+		out = append(out, a)
+	}
+	return out, nil
+}
+
+func (f *fakeStore) DeleteAuthorization(_ context.Context, id string) error {
+	if _, ok := f.auths[id]; !ok {
+		return store.ErrAuthNotFound
+	}
+	return store.ErrAuthInUse
 }

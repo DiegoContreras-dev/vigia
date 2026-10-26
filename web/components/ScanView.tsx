@@ -76,6 +76,14 @@ export default function ScanView({ id }: { id: string }) {
           <div><dt>Módulos</dt><dd>{scan.modules.join(", ")}{scan.options.fullPorts ? " (puertos 1-65535)" : ""}</dd></div>
           <div><dt>Creado</dt><dd><time dateTime={scan.createdAt}>{formatDate(scan.createdAt)}</time></dd></div>
           <div><dt>Duración</dt><dd>{duration(scan.startedAt, scan.finishedAt)}</dd></div>
+          <div>
+            <dt>Autorización</dt>
+            <dd>
+              {scan.authorization
+                ? `${scan.authorization.client} (${scan.authorization.validFrom.slice(0, 10)} al ${scan.authorization.validUntil.slice(0, 10)})`
+                : "Objetivo propio"}
+            </dd>
+          </div>
         </dl>
 
         {active && (

@@ -22,6 +22,22 @@ export type Finding = {
   cvssEstimated: boolean;
 };
 
+export type AuthStatus = "vigente" | "vencida" | "futura";
+
+export type Authorization = {
+  id: string;
+  client: string;
+  signerName: string;
+  signerRole: string;
+  scope: string;
+  validFrom: string;
+  validUntil: string;
+  documentRef: string;
+  notes: string;
+  createdAt: string;
+  status: AuthStatus;
+};
+
 export type ScanStatus = "queued" | "running" | "done" | "failed";
 
 export type Scan = {
@@ -29,6 +45,8 @@ export type Scan = {
   target: string;
   modules: string[];
   authorized: boolean;
+  authorizationId: string | null;
+  authorization?: Authorization;
   options: { fullPorts: boolean };
   status: ScanStatus;
   error: string;
@@ -53,3 +71,5 @@ export const STATUS_LABEL: Record<ScanStatus, string> = {
   done: "Terminado",
   failed: "Falló",
 };
+// Un rango de red IPv4 como 192.168.1.0/24. Solo admite el módulo de puertos.
+export const RANGE_RE = /^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/;
