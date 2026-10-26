@@ -129,10 +129,17 @@ export default function ScanView({ id }: { id: string }) {
                     <header>
                       <SeverityBadge severity={f.severity} />
                       <span className="module-tag">{f.module}</span>
+                      {f.vector && (
+                        <span className="cvss" title={f.vector}>
+                          CVSS {f.cvss.toFixed(1)}
+                          {f.cvssEstimated ? " (estimado)" : ""}
+                        </span>
+                      )}
                       <h3>{f.title}</h3>
                     </header>
                     <p><strong>Por qué importa.</strong> {f.why}</p>
                     <p><strong>Cómo corregirlo.</strong> {f.fix}</p>
+                    {f.vector && <p className="vector">{f.vector}</p>}
                     {f.evidence && (
                       <details>
                         <summary>Evidencia</summary>

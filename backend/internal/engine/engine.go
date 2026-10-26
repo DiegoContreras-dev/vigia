@@ -88,7 +88,15 @@ func (e *Engine) Run(ctx context.Context, s model.Scan) ([]model.Finding, error)
 	if failed > 0 && failed == countRun(s.Modules) {
 		return all, fmt.Errorf("todos los módulos fallaron (%d)", failed)
 	}
-	sort.SliceStable(all, func(i, j int) bool { return all[i].Severity.Rank() > all[j].Severity.Rank() })
+	for i := range all {
+		model.ApplyCVSS(&all[i])
+	}
+	sort.SliceStable(all, func(i, j int) bool {
+		if r1, r2 := all[i].Severity.Rank(), all[j].Severity.Rank(); r1 != r2 {
+			return r1 > r2
+		}
+		return all[i].CVSS > all[j].CVSS
+	})
 	return all, nil
 }
 

@@ -17,6 +17,9 @@ export type Finding = {
   evidence: string;
   why: string;
   fix: string;
+  cvss: number;
+  vector: string;
+  cvssEstimated: boolean;
 };
 
 export type ScanStatus = "queued" | "running" | "done" | "failed";

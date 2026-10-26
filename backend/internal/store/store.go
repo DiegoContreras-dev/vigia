@@ -43,6 +43,9 @@ CREATE TABLE IF NOT EXISTS findings (
   fix      TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS findings_scan_idx ON findings(scan_id);
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS cvss      REAL    NOT NULL DEFAULT 0;
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS vector    TEXT    NOT NULL DEFAULT '';
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS estimated BOOLEAN NOT NULL DEFAULT false;
 `
 
 type Store struct{ pool *pgxpool.Pool }
@@ -136,14 +139,14 @@ func (s *Store) Get(ctx context.Context, id string) (model.Scan, error) {
 		return sc, err
 	}
 	rows, err := s.pool.Query(ctx,
-		`SELECT module, title, severity, evidence, why, fix FROM findings WHERE scan_id=$1 ORDER BY position`, id)
+		`SELECT module, title, severity, evidence, why, fix, cvss, vector, estimated FROM findings WHERE scan_id=$1 ORDER BY position`, id)
 	if err != nil {
 		return sc, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var f model.Finding
-		if err := rows.Scan(&f.Module, &f.Title, &f.Severity, &f.Evidence, &f.Why, &f.Fix); err != nil {
+		if err := rows.Scan(&f.Module, &f.Title, &f.Severity, &f.Evidence, &f.Why, &f.Fix, &f.CVSS, &f.Vector, &f.CVSSEstimated); err != nil {
 			return sc, err
 		}
 		sc.Findings = append(sc.Findings, f)
@@ -195,7 +198,12 @@ func (s *Store) Finish(ctx context.Context, id string, fs []model.Finding, runEr
 	if runErr != nil {
 		status, msg = model.StatusFailed, runErr.Error()
 	}
-	sort.SliceStable(fs, func(i, j int) bool { return fs[i].Severity.Rank() > fs[j].Severity.Rank() })
+	sort.SliceStable(fs, func(i, j int) bool {
+		if r1, r2 := fs[i].Severity.Rank(), fs[j].Severity.Rank(); r1 != r2 {
+			return r1 > r2
+		}
+		return fs[i].CVSS > fs[j].CVSS
+	})
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -204,8 +212,8 @@ func (s *Store) Finish(ctx context.Context, id string, fs []model.Finding, runEr
 	defer tx.Rollback(ctx) //nolint:errcheck
 	for i, f := range fs {
 		if _, err := tx.Exec(ctx,
-			`INSERT INTO findings (scan_id, position, module, title, severity, evidence, why, fix) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-			id, i, f.Module, f.Title, string(f.Severity), f.Evidence, f.Why, f.Fix); err != nil {
+			`INSERT INTO findings (scan_id, position, module, title, severity, evidence, why, fix, cvss, vector, estimated) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+			id, i, f.Module, f.Title, string(f.Severity), f.Evidence, f.Why, f.Fix, f.CVSS, f.Vector, f.CVSSEstimated); err != nil {
 			return err
 		}
 	}

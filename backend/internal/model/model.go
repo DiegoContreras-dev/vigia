@@ -29,6 +29,12 @@ type Finding struct {
 	Evidence string   `json:"evidence"`
 	Why      string   `json:"why"`
 	Fix      string   `json:"fix"`
+
+	// CVSS v3.1 base. Estimated indica que el vector es representativo de la
+	// severidad y no uno calculado para este tipo de hallazgo.
+	CVSS          float64 `json:"cvss"`
+	Vector        string  `json:"vector"`
+	CVSSEstimated bool    `json:"cvssEstimated"`
 }
 
 type Options struct {

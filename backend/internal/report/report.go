@@ -54,11 +54,24 @@ func Markdown(s model.Scan) string {
 		fmt.Fprintf(&b, "## Severidad %s\n\n", strings.ToLower(sevLabel[sev]))
 		for _, f := range group {
 			n++
-			fmt.Fprintf(&b, "### %d. %s\n\n- **Módulo:** %s\n- **Por qué importa:** %s\n- **Cómo corregirlo:** %s\n\n", n, f.Title, f.Module, f.Why, f.Fix)
+			fmt.Fprintf(&b, "### %d. %s\n\n- **Módulo:** %s\n", n, f.Title, f.Module)
+			if f.Vector != "" {
+				fmt.Fprintf(&b, "- **CVSS v3.1:** %.1f%s — `%s`\n", f.CVSS, estimatedMark(f), f.Vector)
+			}
+			fmt.Fprintf(&b, "- **Por qué importa:** %s\n- **Cómo corregirlo:** %s\n\n", f.Why, f.Fix)
 			if f.Evidence != "" {
 				fmt.Fprintf(&b, "**Evidencia**\n\n```\n%s\n```\n\n", fence(f.Evidence))
 			}
 		}
 	}
 	return b.String()
+}
+
+// estimatedMark avisa que el puntaje es representativo de la severidad y no
+// uno calculado para este tipo de hallazgo.
+func estimatedMark(f model.Finding) string {
+	if f.CVSSEstimated {
+		return " (estimado)"
+	}
+	return ""
 }

@@ -157,3 +157,5 @@ pre { margin: 8px 0 0; padding: 12px; overflow-x: auto; background: var(--surfac
   .panel { padding: 16px; }
   .primary { width: 100%; text-align: center; }
 }
+.cvss { font: 600 0.75rem var(--mono); color: var(--muted); }
+.vector { font: 0.75rem var(--mono); color: var(--muted); word-break: break-all; }
