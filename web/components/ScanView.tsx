@@ -101,6 +101,9 @@ export default function ScanView({ id }: { id: string }) {
           <a className="button" href={`/api/scans/${scan.id}/report.md`} download aria-disabled={active}>
             Descargar reporte (.md)
           </a>
+          <a className="button" href={`/api/scans/${scan.id}/report.pdf`} download aria-disabled={active}>
+            Descargar informe (.pdf)
+          </a>
           <button type="button" className="link-danger" onClick={remove} disabled={scan.status === "running"}>
             Borrar escaneo
           </button>

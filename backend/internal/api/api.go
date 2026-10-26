@@ -68,6 +68,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/scans/{id}", s.getScan)
 	mux.HandleFunc("DELETE /api/scans/{id}", s.deleteScan)
 	mux.HandleFunc("GET /api/scans/{id}/report.md", s.getReport)
+	mux.HandleFunc("GET /api/scans/{id}/report.pdf", s.getReportPDF)
 	mux.HandleFunc("GET /api/scans/{id}/diff", s.getDiff)
 	mux.HandleFunc("POST /api/authorizations", s.createAuthorization)
 	mux.HandleFunc("GET /api/authorizations", s.listAuthorizations)
@@ -315,6 +316,27 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+reportName(sc)+`"`)
 	_, _ = w.Write([]byte(report.Markdown(sc)))
+}
+
+func (s *Server) getReportPDF(w http.ResponseWriter, r *http.Request) {
+	sc, err := s.store.Get(r.Context(), r.PathValue("id"))
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, "escaneo no encontrado")
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "error interno")
+		return
+	}
+	b, err := report.PDF(sc)
+	if err != nil {
+		s.log.Error("generar PDF", "id", sc.ID, "err", err)
+		writeErr(w, http.StatusInternalServerError, "no se pudo generar el PDF")
+		return
+	}
+	w.Header().Set("Content-Type", "application/pdf")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+strings.TrimSuffix(reportName(sc), ".md")+`.pdf"`)
+	_, _ = w.Write(b)
 }
 
 func reportName(sc model.Scan) string {
