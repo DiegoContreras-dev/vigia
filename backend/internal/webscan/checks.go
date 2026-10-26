@@ -187,6 +187,89 @@ var exposedPaths = []exposed{
 		func(b string) bool { return strings.HasPrefix(b, "\x00\x00\x00\x01Bud1") },
 		"Lista los nombres de archivos y carpetas del directorio, incluidos los no enlazados.",
 		"Elimina los .DS_Store del despliegue y bloquéalos en el servidor."},
+	{"/.git/config", "Configuración de .git expuesta", model.SevHigh,
+		func(b string) bool {
+			return strings.Contains(b, "[core]") && strings.Contains(b, "repositoryformatversion")
+		},
+		"Revela la URL del repositorio remoto y, a veces, credenciales embebidas en ella.",
+		"Bloquea el acceso a /.git en el servidor web y no despliegues la carpeta .git."},
+	{"/.htpasswd", "Archivo .htpasswd accesible", model.SevHigh,
+		func(b string) bool { return htpasswdRe.MatchString(b) },
+		"Contiene usuarios y hashes de contraseña que pueden romperse offline.",
+		"Mueve .htpasswd fuera del directorio público y cambia las contraseñas."},
+	{"/wp-config.php.bak", "Copia de wp-config.php accesible", model.SevCritical, hasDBPassword,
+		"El código PHP se sirve como texto y revela las credenciales de la base de datos.",
+		"Elimina las copias de respaldo del directorio público y rota las credenciales."},
+	{"/wp-config.php.old", "Copia de wp-config.php accesible", model.SevCritical, hasDBPassword,
+		"El código PHP se sirve como texto y revela las credenciales de la base de datos.",
+		"Elimina las copias de respaldo del directorio público y rota las credenciales."},
+	{"/wp-config.php~", "Copia de wp-config.php accesible", model.SevCritical, hasDBPassword,
+		"El código PHP se sirve como texto y revela las credenciales de la base de datos.",
+		"Elimina las copias de respaldo del directorio público y rota las credenciales."},
+	{"/config.php.bak", "Copia de configuración accesible", model.SevHigh, hasSecretAssignment,
+		"Un respaldo de configuración se sirve como texto y puede contener contraseñas o claves.",
+		"Elimina las copias de respaldo del directorio público y rota las credenciales."},
+	{"/backup.sql", "Volcado SQL accesible", model.SevCritical, isSQLDump,
+		"Un volcado de base de datos expone todos los datos de la aplicación.",
+		"Elimina el archivo del servidor público y evalúa si hubo acceso previo."},
+	{"/dump.sql", "Volcado SQL accesible", model.SevCritical, isSQLDump,
+		"Un volcado de base de datos expone todos los datos de la aplicación.",
+		"Elimina el archivo del servidor público y evalúa si hubo acceso previo."},
+	{"/db.sql", "Volcado SQL accesible", model.SevCritical, isSQLDump,
+		"Un volcado de base de datos expone todos los datos de la aplicación.",
+		"Elimina el archivo del servidor público y evalúa si hubo acceso previo."},
+	{"/database.sql", "Volcado SQL accesible", model.SevCritical, isSQLDump,
+		"Un volcado de base de datos expone todos los datos de la aplicación.",
+		"Elimina el archivo del servidor público y evalúa si hubo acceso previo."},
+	{"/backup.zip", "Respaldo comprimido accesible", model.SevHigh, isArchive,
+		"Un respaldo descargable puede contener código fuente, configuración y datos.",
+		"Elimina el archivo del servidor público y guarda los respaldos fuera de la raíz web."},
+	{"/site.zip", "Respaldo comprimido accesible", model.SevHigh, isArchive,
+		"Un respaldo descargable puede contener código fuente, configuración y datos.",
+		"Elimina el archivo del servidor público y guarda los respaldos fuera de la raíz web."},
+	{"/www.zip", "Respaldo comprimido accesible", model.SevHigh, isArchive,
+		"Un respaldo descargable puede contener código fuente, configuración y datos.",
+		"Elimina el archivo del servidor público y guarda los respaldos fuera de la raíz web."},
+	{"/backup.tar.gz", "Respaldo comprimido accesible", model.SevHigh, isArchive,
+		"Un respaldo descargable puede contener código fuente, configuración y datos.",
+		"Elimina el archivo del servidor público y guarda los respaldos fuera de la raíz web."},
+	{"/phpmyadmin/", "phpMyAdmin expuesto", model.SevMedium,
+		func(b string) bool { return strings.Contains(b, "pma_username") },
+		"Un panel de administración de bases de datos accesible desde Internet es objetivo de fuerza bruta y exploits.",
+		"Restríngelo por IP o VPN, o elimínalo del servidor público."},
+	{"/adminer.php", "Adminer expuesto", model.SevHigh,
+		func(b string) bool { return strings.Contains(b, "auth[driver]") },
+		"Adminer permite administrar bases de datos y suele quedarse olvidado en producción.",
+		"Elimina adminer.php del servidor público."},
+	{"/wp-login.php", "Acceso de WordPress visible", model.SevInfo,
+		func(b string) bool { return strings.Contains(b, "wp-submit") },
+		"Confirma que el sitio usa WordPress y deja a la vista el panel de acceso para fuerza bruta.",
+		"Limita los intentos de acceso, exige MFA y considera restringir /wp-login.php por IP."},
+	{"/administrator/", "Acceso de Joomla visible", model.SevInfo,
+		func(b string) bool { return strings.Contains(b, "Joomla") },
+		"Confirma que el sitio usa Joomla y deja a la vista el panel de administración.",
+		"Restringe /administrator por IP o exige MFA."},
+}
+
+var (
+	htpasswdRe     = regexp.MustCompile(`(?m)^[\w.@-]+:(\$apr1\$|\$2[aby]\$|\$5\$|\$6\$|\{SHA\})`)
+	dbPasswordRe   = regexp.MustCompile(`DB_PASSWORD`)
+	secretAssignRe = regexp.MustCompile(`(?i)(password|passwd|secret|db_pass)['"]?\s*(=>|=|:)\s*['"]?\S+`)
+	sqlDumpRe      = regexp.MustCompile(`(?i)(CREATE TABLE|INSERT INTO|-- MySQL dump|-- PostgreSQL database dump)`)
+)
+
+func notHTML(b string) bool { return !strings.Contains(strings.ToLower(b), "<html") }
+
+func hasDBPassword(b string) bool { return dbPasswordRe.MatchString(b) && notHTML(b) }
+
+func hasSecretAssignment(b string) bool { return secretAssignRe.MatchString(b) && notHTML(b) }
+
+func isSQLDump(b string) bool { return sqlDumpRe.MatchString(b) && notHTML(b) }
+
+// isArchive reconoce zip y gzip por sus bytes mágicos, no por el código HTTP:
+// un SPA que responde 200 a todo no debe parecer un respaldo.
+func isArchive(b string) bool {
+	return strings.HasPrefix(b, "PK\x03\x04") || strings.HasPrefix(b, "\x1f\x8b")
 }
 
 // checkExposed pide una lista corta y fija de rutas sensibles (solo GET).
@@ -198,6 +281,7 @@ func checkExposed(ctx context.Context, c *http.Client, base string) []model.Find
 			out = append(out, find(e.title, e.sev, fmt.Sprintf("GET %s%s → 200 (contenido verificado)", base, e.path), e.why, e.fix))
 		}
 	}
+	out = append(out, checkRobots(ctx, c, base)...)
 	if status, _ := get(ctx, c, base+"/.well-known/security.txt"); status != http.StatusOK {
 		out = append(out, find("Sin security.txt", model.SevInfo, "GET /.well-known/security.txt → "+strconv.Itoa(status),
 			"No hay un canal publicado para que investigadores reporten vulnerabilidades.",
@@ -219,4 +303,52 @@ func get(ctx context.Context, c *http.Client, url string) (int, string) {
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, maxBody))
 	return resp.StatusCode, string(b)
+}
+
+var (
+	disallowRe  = regexp.MustCompile(`(?im)^\s*disallow:\s*(\S+)`)
+	sitemapLoc  = regexp.MustCompile(`(?i)<loc>\s*([^<\s]+)\s*</loc>`)
+	sensitiveRe = regexp.MustCompile(`(?i)(admin|backup|bak|private|internal|secret|config|\.git|\.env|dump|staging|\btest\b|\bold\b|phpmyadmin|intranet|panel|login)`)
+)
+
+// checkRobots busca en robots.txt y sitemap.xml rutas que delatan áreas
+// sensibles. Ambos son públicos por diseño: lo que se lista ahí lo ve cualquiera.
+func checkRobots(ctx context.Context, c *http.Client, base string) []model.Finding {
+	var out []model.Finding
+	if status, body := get(ctx, c, base+"/robots.txt"); status == http.StatusOK && notHTML(body) {
+		var hits []string
+		for _, m := range disallowRe.FindAllStringSubmatch(body, -1) {
+			if sensitiveRe.MatchString(m[1]) {
+				hits = append(hits, m[1])
+			}
+		}
+		if len(hits) > 0 {
+			out = append(out, find("robots.txt revela rutas sensibles", model.SevInfo,
+				"Disallow: "+strings.Join(limit(hits, 10), "\nDisallow: "),
+				"robots.txt es público: las rutas que se piden ocultar a los buscadores quedan a la vista de cualquiera.",
+				"No uses robots.txt para esconder áreas sensibles; protégelas con autenticación o restricción de red."))
+		}
+	}
+	if status, body := get(ctx, c, base+"/sitemap.xml"); status == http.StatusOK && strings.Contains(body, "<urlset") {
+		var hits []string
+		for _, m := range sitemapLoc.FindAllStringSubmatch(body, -1) {
+			if sensitiveRe.MatchString(m[1]) {
+				hits = append(hits, m[1])
+			}
+		}
+		if len(hits) > 0 {
+			out = append(out, find("sitemap.xml lista rutas sensibles", model.SevInfo,
+				strings.Join(limit(hits, 10), "\n"),
+				"El sitemap anuncia URLs de áreas administrativas o internas a cualquiera que lo lea.",
+				"Quita del sitemap las rutas que no deban indexarse y protégelas con autenticación."))
+		}
+	}
+	return out
+}
+
+func limit(xs []string, n int) []string {
+	if len(xs) > n {
+		return xs[:n]
+	}
+	return xs
 }

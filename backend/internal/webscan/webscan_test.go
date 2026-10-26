@@ -223,3 +223,53 @@ func TestRedirectOutsideAllowlistNotFollowed(t *testing.T) {
 	}
 	mustHave(t, fs, model.SevInfo, "Redirección hacia un host fuera de la allowlist")
 }
+
+func TestExtraExposedPaths(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/backup.sql":
+			_, _ = w.Write([]byte("-- MySQL dump 10.13\nCREATE TABLE users (id int);"))
+		case "/backup.zip":
+			_, _ = w.Write([]byte("PK\x03\x04restoDelZip"))
+		case "/wp-config.php.bak":
+			_, _ = w.Write([]byte("<?php define('DB_PASSWORD', 'x');"))
+		case "/phpmyadmin/":
+			_, _ = w.Write([]byte("<html><input name='pma_username'></html>"))
+		case "/robots.txt":
+			_, _ = w.Write([]byte("User-agent: *\nDisallow: /admin/\nDisallow: /img/\nDisallow: /backup-old/\n"))
+		case "/sitemap.xml":
+			_, _ = w.Write([]byte(`<urlset><url><loc>https://x/home</loc></url><url><loc>https://x/intranet/login</loc></url></urlset>`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	fs := scan(t, srv)
+	mustHave(t, fs, model.SevCritical, "Volcado SQL accesible")
+	mustHave(t, fs, model.SevHigh, "Respaldo comprimido accesible")
+	mustHave(t, fs, model.SevCritical, "Copia de wp-config.php accesible")
+	mustHave(t, fs, model.SevMedium, "phpMyAdmin expuesto")
+	mustHave(t, fs, model.SevInfo, "robots.txt revela rutas sensibles")
+	mustHave(t, fs, model.SevInfo, "sitemap.xml lista rutas sensibles")
+	for _, f := range fs {
+		if f.Title == "robots.txt revela rutas sensibles" && strings.Contains(f.Evidence, "/img/") {
+			t.Error("/img/ no es sensible y no debía listarse")
+		}
+	}
+}
+
+func TestCatchAllNoFalsePositivesOnNewPaths(t *testing.T) {
+	// Un SPA que devuelve el mismo HTML con 200 para cualquier ruta.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("<html><body>app admin login Adminer phpMyAdmin CREATE TABLE DB_PASSWORD</body></html>"))
+	}))
+	defer srv.Close()
+	for _, f := range scan(t, srv) {
+		if f.Module == "web" && f.Severity.Rank() >= model.SevMedium.Rank() &&
+			(strings.Contains(f.Title, "accesible") || strings.Contains(f.Title, "expuesto")) {
+			t.Errorf("falso positivo en SPA catch-all: %s", f.Title)
+		}
+	}
+}
