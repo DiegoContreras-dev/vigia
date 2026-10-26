@@ -177,13 +177,24 @@ func (s *Server) createScan(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if !s.cfg.Allow.AllowsHost(t.Host) {
+	if !t.AllowedBy(s.cfg.Allow) {
 		writeErr(w, http.StatusForbidden, "el objetivo "+t.Host+" no está en la allowlist (ALLOWED_TARGETS)")
 		return
 	}
 	mods := req.Modules
 	if len(mods) == 0 {
 		mods = engine.Names
+	}
+	if t.IsRange() {
+		// web y recon son por host o dominio: repetirlos sobre 254 IPs sería
+		// ruido y tráfico innecesario.
+		for _, m := range req.Modules {
+			if m != "ports" {
+				writeErr(w, http.StatusBadRequest, "los rangos de red solo admiten el módulo ports")
+				return
+			}
+		}
+		mods = []string{"ports"}
 	}
 	seen := map[string]bool{}
 	var clean []string

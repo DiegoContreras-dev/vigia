@@ -182,3 +182,37 @@ func isInternal(a netip.Addr) bool {
 	return a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() ||
 		a.IsLinkLocalMulticast() || a.IsMulticast() || a.IsUnspecified()
 }
+
+// CoversPrefix indica si TODAS las direcciones del rango están autorizadas.
+// Un rango solo se escanea si la lista lo cubre entero: nunca por partes.
+func (l *List) CoversPrefix(p netip.Prefix) bool {
+	p = p.Masked()
+	for _, q := range l.prefixes {
+		if q.Bits() <= p.Bits() && q.Contains(p.Addr()) && !l.hitsMetadata(p) {
+			return true
+		}
+	}
+	// Sin un CIDR que lo cubra, cada dirección debe estar listada una a una.
+	if p.Bits() < 24 {
+		return false
+	}
+	for a := p.Addr(); a.IsValid() && p.Contains(a); a = a.Next() {
+		if !l.allowsAddr(a) {
+			return false
+		}
+	}
+	return true
+}
+
+// hitsMetadata es true si el rango contiene un endpoint de metadatos que no
+// está listado explícitamente como IP.
+func (l *List) hitsMetadata(p netip.Prefix) bool {
+	for m := range metadata {
+		if p.Contains(m) {
+			if _, ok := l.ips[m]; !ok {
+				return true
+			}
+		}
+	}
+	return false
+}

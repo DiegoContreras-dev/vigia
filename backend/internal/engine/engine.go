@@ -5,6 +5,8 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
+	"sync"
 	"time"
 
 	"vigia/internal/config"
@@ -51,7 +53,7 @@ func (e *Engine) Run(ctx context.Context, s model.Scan) ([]model.Finding, error)
 		return nil, err
 	}
 	// Segunda comprobación (la API ya validó): defensa en profundidad.
-	if !e.cfg.Allow.AllowsHost(t.Host) {
+	if !t.AllowedBy(e.cfg.Allow) {
 		return nil, fmt.Errorf("el objetivo %q no está en la allowlist", t.Host)
 	}
 	env := &scanner.Env{
@@ -60,6 +62,10 @@ func (e *Engine) Run(ctx context.Context, s model.Scan) ([]model.Finding, error)
 		Opts:            s.Options,
 		PortConcurrency: e.cfg.PortConcurrency,
 		PortDelay:       e.cfg.PortDelay,
+	}
+
+	if t.IsRange() {
+		return e.runRange(ctx, t, env)
 	}
 
 	var all []model.Finding
@@ -117,4 +123,93 @@ func countRun(mods []string) int {
 		}
 	}
 	return n
+}
+
+const (
+	rangeHostWorkers = 8  // hosts escaneados a la vez
+	rangePortWorkers = 25 // conexiones simultáneas por host
+)
+
+// runRange escanea los puertos de cada host de un rango. Los hallazgos llevan
+// la IP en el título para poder distinguirlos entre hosts.
+func (e *Engine) runRange(ctx context.Context, t scanner.Target, env *scanner.Env) ([]model.Finding, error) {
+	hosts := t.Hosts()
+	hostEnv := *env
+	if hostEnv.PortConcurrency == 0 || hostEnv.PortConcurrency > rangePortWorkers {
+		hostEnv.PortConcurrency = rangePortWorkers
+	}
+	mod := e.modules["ports"]
+
+	var (
+		mu       sync.Mutex
+		all      []model.Finding
+		withOpen int
+		failed   int
+		wg       sync.WaitGroup
+		sem      = make(chan struct{}, rangeHostWorkers)
+	)
+	for _, h := range hosts {
+		if ctx.Err() != nil {
+			break
+		}
+		sem <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			ip := h.String()
+			fs, err := mod.Scan(ctx, scanner.Target{Raw: ip, Host: ip}, &hostEnv)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				failed++
+				return
+			}
+			open := false
+			for _, f := range fs {
+				switch f.Title {
+				case "Sin puertos abiertos", "Escaneo de puertos interrumpido":
+					continue // se resumen una sola vez al final
+				}
+				open = true
+				f.Title = "[" + ip + "] " + f.Title
+				if !strings.Contains(f.Evidence, ip) {
+					f.Evidence = ip + ": " + f.Evidence
+				}
+				all = append(all, f)
+			}
+			if open {
+				withOpen++
+			}
+		}()
+	}
+	wg.Wait()
+
+	summary := model.Finding{
+		Module: "ports", Title: fmt.Sprintf("Rango %s: %d de %d hosts con puertos abiertos", t.Host, withOpen, len(hosts)),
+		Severity: model.SevInfo,
+		Evidence: fmt.Sprintf("%d direcciones probadas, %d con al menos un puerto abierto, %d con error.", len(hosts), withOpen, failed),
+		Why:      "Cada host con servicios abiertos amplía la superficie de ataque de la red.",
+		Fix:      "Revisa que cada servicio expuesto sea necesario y filtra el resto con firewall.",
+	}
+	all = append(all, summary)
+	if ctx.Err() != nil {
+		all = append(all, model.Finding{Module: "ports", Title: "Escaneo de rango interrumpido", Severity: model.SevInfo,
+			Evidence: ctx.Err().Error(),
+			Why:      "Se alcanzó el tiempo máximo; algunos hosts pudieron quedar sin revisar.",
+			Fix:      "Escanea un rango más pequeño o aumenta SCAN_TIMEOUT_SECONDS."})
+	}
+	if failed == len(hosts) && len(hosts) > 0 {
+		return all, fmt.Errorf("falló el escaneo de los %d hosts del rango", len(hosts))
+	}
+	for i := range all {
+		model.ApplyCVSS(&all[i])
+	}
+	sort.SliceStable(all, func(i, j int) bool {
+		if r1, r2 := all[i].Severity.Rank(), all[j].Severity.Rank(); r1 != r2 {
+			return r1 > r2
+		}
+		return all[i].CVSS > all[j].CVSS
+	})
+	return all, nil
 }

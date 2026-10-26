@@ -12,6 +12,7 @@ import (
 	"vigia/internal/engine"
 	"vigia/internal/model"
 	"vigia/internal/queue"
+	"vigia/internal/scanner"
 	"vigia/internal/store"
 )
 
@@ -96,7 +97,12 @@ func process(parent context.Context, log *slog.Logger, cfg *config.Config, st *s
 	}
 	log.Info("escaneo iniciado", "id", id, "target", sc.Target, "modules", sc.Modules)
 
-	ctx, cancel := context.WithTimeout(parent, cfg.ScanTimeout)
+	// Un rango revisa hasta 254 hosts: necesita más margen que un solo objetivo.
+	timeout := cfg.ScanTimeout
+	if t, err := scanner.ParseTarget(sc.Target); err == nil && t.IsRange() {
+		timeout *= 3
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	start := time.Now()
 	fs, runErr := eng.Run(ctx, sc)

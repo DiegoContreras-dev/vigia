@@ -141,3 +141,31 @@ func TestResolveComodinNoLlegaARedInterna(t *testing.T) {
 		t.Errorf("un nombre exacto listado es de confianza aunque sea privado: %v", err)
 	}
 }
+
+func TestCoversPrefix(t *testing.T) {
+	cases := []struct {
+		list, prefix string
+		want         bool
+	}{
+		{"10.0.0.0/24", "10.0.0.0/24", true},
+		{"10.0.0.0/16", "10.0.5.0/24", true},
+		{"10.0.0.0/25", "10.0.0.0/24", false}, // cubre solo la mitad
+		{"10.0.1.0/24", "10.0.0.0/24", false},
+		{"example.com", "10.0.0.0/24", false},
+		{"169.254.169.0/24", "169.254.169.0/24", false}, // incluye el endpoint de metadatos
+		{"169.254.0.0/16", "169.254.169.0/24", false},
+		{"10.0.0.0/30", "10.0.0.0/30", true},
+	}
+	for _, c := range cases {
+		l := mustParse(t, c.list)
+		p := netip.MustParsePrefix(c.prefix)
+		if got := l.CoversPrefix(p); got != c.want {
+			t.Errorf("lista %q, rango %s: %v, quería %v", c.list, c.prefix, got, c.want)
+		}
+	}
+	// Sin CIDR, todas las IPs del rango deben estar listadas una a una.
+	l := mustParse(t, "10.0.0.0, 10.0.0.1, 10.0.0.2, 10.0.0.3")
+	if !l.CoversPrefix(netip.MustParsePrefix("10.0.0.0/30")) {
+		t.Error("IPs listadas una a una deberían cubrir el /30")
+	}
+}
