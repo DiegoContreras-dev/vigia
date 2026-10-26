@@ -205,8 +205,13 @@ func (s *Server) createScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.queue.Push(r.Context(), id); err != nil {
-		// El worker reencola los escaneos "queued" al arrancar.
+		// Sin cola nadie ejecutará el escaneo: no lo dejamos "queued" para siempre.
 		s.log.Error("encolar escaneo", "id", id, "err", err)
+		if derr := s.store.Delete(r.Context(), id); derr != nil {
+			s.log.Error("descartar escaneo sin encolar", "id", id, "err", derr)
+		}
+		writeErr(w, http.StatusServiceUnavailable, "cola no disponible, intenta de nuevo")
+		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"id": id})
 }

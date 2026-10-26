@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 
 type fakeStore struct {
 	created []string
+	deleted []string
 	scans   map[string]model.Scan
 }
 
@@ -37,12 +39,21 @@ func (f *fakeStore) Get(_ context.Context, id string) (model.Scan, error) {
 	return model.Scan{}, store.ErrNotFound
 }
 func (f *fakeStore) List(context.Context, int) ([]model.Scan, error) { return []model.Scan{}, nil }
-func (f *fakeStore) Delete(context.Context, string) error            { return store.ErrNotFound }
-func (f *fakeStore) Ping(context.Context) error                      { return nil }
+func (f *fakeStore) Delete(_ context.Context, id string) error {
+	f.deleted = append(f.deleted, id)
+	return store.ErrNotFound
+}
+func (f *fakeStore) Ping(context.Context) error { return nil }
 
-type fakeQueue struct{ pushed []string }
+type fakeQueue struct {
+	pushed []string
+	fail   bool
+}
 
 func (q *fakeQueue) Push(_ context.Context, id string) error {
+	if q.fail {
+		return errors.New("redis caído")
+	}
 	q.pushed = append(q.pushed, id)
 	return nil
 }
@@ -187,5 +198,17 @@ func TestHostHeaderBlocksDNSRebinding(t *testing.T) {
 		if w.Code != want {
 			t.Errorf("Host %q: código %d, quería %d", host, w.Code, want)
 		}
+	}
+}
+
+func TestCreateScanSinColnoQuedaEncolado(t *testing.T) {
+	h, st, q := newServer(t)
+	q.fail = true
+	w := do(h, http.MethodPost, "/api/scans", `{"target":"lab","authorized":true}`, nil)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("código %d, quería 503", w.Code)
+	}
+	if len(st.deleted) != 1 {
+		t.Errorf("el escaneo huérfano no se descartó: %v", st.deleted)
 	}
 }
